@@ -2549,20 +2549,108 @@ def _composer_band_top(d):
     that emoji, so the retry left "❤️❤️" sitting in the comment box.
     """
     try:
-        box = _fb_comment_box(d)
+        view = d if getattr(d, "_frozen", False) else Snapshot(d)
+        box = _fb_comment_box(view)
         if box is None:
             return None
-        width, _ = safe_window_size(d)
-        px = _scaler(d)
-        cells = [b for b in clickable_bounds(d)
-                 if b[3] <= box[1] and box[1] - b[3] <= px(60)
-                 and (b[2] - b[0]) < width * 0.3]
-        if (len(cells) >= 6 and min(b[0] for b in cells) <= width * 0.05
-                and max(b[2] for b in cells) >= width * 0.95):
-            return min(box[1], min(b[1] for b in cells))
-        return box[1]
+        popup = _composer_popup(view)
+        return min(box[1], popup["bounds"][1]) if popup else box[1]
     except Exception:
         return None
+
+
+def _composer_popup(d):
+    """A suggestion bar Facebook Lite raised right above the comment box, or None.
+
+    Two shapes are measured on the fleet's own screens, and anything shaped
+    like them - 4 or more equal cells in one row, glued to the box - is treated
+    the same way: never pressed, and cleared when it safely can be.
+      * quick-emoji strip: 8 equal cells (90x112 or 90x98 px on a 720-px
+        phone) across the width, 14-22 px above the box, no close button
+        (119 real screens). Pressing a cell TYPES that emoji.
+      * sticker suggestions: 6 equal stickers (108x108) from the left edge and
+        a 72x72 close button (ⓧ) at the right end, 24 px above the box (3 real
+        screens). Pressing a sticker POSTS it as a comment.
+    Both sit exactly where a post's Like row and reaction box appear when the
+    post is scrolled down to them. Returns {"bounds", "cells", "close"} -
+    close is the bar's own ⓧ (a point) or None.
+    """
+    try:
+        view = d if getattr(d, "_frozen", False) else Snapshot(d)
+        box = _fb_comment_box(view)
+        if box is None:
+            return None
+        width, _ = safe_window_size(view)
+        px = _scaler(view)
+        near = [b for b in clickable_bounds(view)
+                if b[3] <= box[1] and box[1] - b[3] <= px(60)
+                and (b[3] - b[1]) >= px(40) and (b[2] - b[0]) < width * 0.3]
+        if len(near) < 4:
+            return None
+        groups = {}
+        for b in near:
+            key = (round((b[2] - b[0]) / px(8)), round((b[3] - b[1]) / px(8)),
+                   b[1] // px(12))
+            groups.setdefault(key, []).append(b)
+        cells = sorted(set(max(groups.values(), key=len)))
+        if len(cells) < 4:
+            return None
+        x1 = min(b[0] for b in cells)
+        x2 = max(b[2] for b in cells)
+        y1 = min(b[1] for b in cells)
+        y2 = max(b[3] for b in cells)
+        if x2 - x1 < width * 0.5:
+            return None                      # a few buttons, not a bar
+        cell_w = cells[0][2] - cells[0][0]
+        close, right = None, x2
+        for b in near:
+            if b in cells:
+                continue
+            cy = (b[1] + b[3]) // 2
+            if b[0] >= x2 - px(8) and y1 <= cy <= y2 and (b[2] - b[0]) <= cell_w:
+                close, right = center(b), max(right, b[2])
+        return {"bounds": (x1, y1, right, y2), "cells": cells, "close": close}
+    except Exception:
+        return None
+
+
+def clear_composer_popup(d):
+    """Get a suggestion bar out of the way WITHOUT pressing what it suggests.
+
+    Sticker suggestions carry their own close button (ⓧ): pressed, the bar
+    goes and nothing is posted. The quick-emoji strip has none - it belongs to
+    a focused comment box - so it is only touched through the keyboard (Back
+    closes an open keyboard and nothing else) and otherwise left alone: the
+    Like row is hunted above it, and nothing at or below its top is pressed.
+    True when a bar was cleared.
+    """
+    popup = _composer_popup(d)
+    if not popup:
+        return False
+    if popup["close"] is not None:
+        try:
+            d.click(*popup["close"])
+        except Exception:
+            return False
+        time.sleep(0.8)
+        if not _composer_popup(d):
+            print("    [react] closed the sticker suggestions over the comment "
+                  "box (their own close button - no sticker touched)")
+            return True
+        print("    [react] the suggestion bar stayed after its close button - "
+              "reacting above it instead")
+        return False
+    serial = getattr(d, "serial", None)
+    if serial and _keyboard_shown(serial):
+        try:
+            d.press("back")
+        except Exception:
+            return False
+        time.sleep(0.6)
+        if not _composer_popup(d):
+            print("    [react] closed the keyboard and its emoji suggestions")
+            return True
+    return False
 
 
 def _in_composer_zone(d, point, band=None):
@@ -3235,11 +3323,15 @@ RISK_NONE, RISK_TEXT, RISK_MEDIA, RISK_BUTTON, RISK_LINK = range(5)
 
 class TouchMap:
     """One read of the screen: what a finger would land on, anywhere."""
-    __slots__ = ("width", "height", "clicks", "blocks", "links")
+    __slots__ = ("width", "height", "clicks", "blocks", "links", "floor")
 
     def __init__(self, d):
         self.width, self.height = safe_window_size(d)
         self.clicks, self.blocks = [], []
+        # Nothing at or below the comment box zone - the box, and any emoji
+        # or sticker bar over it - is ever touched, not even to start a swipe:
+        # a swipe that does not move hands its press to what is under it.
+        self.floor = _composer_band_top(d)
         root = hierarchy_root(d)
         if root is not None:
             for node in root.iter("node"):
@@ -3306,10 +3398,13 @@ def _swipe_path(tm, y_from, y_to, step=0):
     xs = _SCROLL_COLUMNS[k:] + _SCROLL_COLUMNS[:k] + (0.78, 0.70, 0.60, 0.50,
                                                       0.40, 0.30, 0.20, 0.12)
     best = None
-    for dy in (0.0, -0.05, 0.04, -0.10, -0.15, -0.20):
+    floor = getattr(tm, "floor", None)
+    for dy in (0.0, -0.05, 0.04, -0.10, -0.15, -0.20, -0.25, -0.30):
         y1 = int(height * (y_from + dy))
         if y1 > int(height * 0.88) or y1 - dist < int(height * 0.10):
             continue
+        if floor is not None and y1 >= floor - int(height * 0.02):
+            continue                    # the comment box or a bar over it
         for fx in xs:
             x1 = int(width * fx)
             r = tm.risk((x1, y1))
@@ -3319,6 +3414,11 @@ def _swipe_path(tm, y_from, y_to, step=0):
                 return x1, y1, x1, y1 - dist
     if best is None:
         x1, y1 = int(width * _SCROLL_COLUMNS[k]), int(height * y_from)
+        if floor is not None and y1 >= floor - int(height * 0.02):
+            # no clear spot at this length: start above the zone and drag
+            # less rather than touch a sticker or an emoji
+            y1 = max(int(height * 0.20), floor - int(height * 0.04))
+            dist = min(dist, y1 - int(height * 0.10))
     else:
         _, x1, y1 = best
     return x1, y1, x1, y1 - dist
@@ -4176,6 +4276,9 @@ def react(d, reaction):
     # A reaction never types: anything in the comment box now was left by a
     # stray press (an earlier attempt, an earlier run) - clear it first.
     _clear_stray_draft(d)
+    # An emoji strip or sticker suggestions over the comment box cover the
+    # Like row and the reaction box: clear them without pressing a suggestion.
+    clear_composer_popup(d)
     # One question decides everything from here: what is actually on screen?
     # Not what the link said - the same /share/p/ id is a post for one item and
     # a reel for the next, and that guess is what refused reels and photos.
@@ -4310,6 +4413,16 @@ def _react_at_row(d, reaction, like, surface, refind=None,
                 return "react-failed:left-post"
             x, y = again
             row_confirmed = True
+        clear_composer_popup(d)
+        if _in_composer_zone(d, (x, y)):
+            # A suggestion bar slid over the Like button: find the row above
+            # it again rather than press an emoji or a sticker.
+            again = refind() if refind is not None else None
+            if not again or _in_composer_zone(d, again):
+                print("    [react] the Like button is under a suggestion bar - "
+                      "not pressing it")
+                return "react-failed:like-covered"
+            x, y = again
         snap = Snapshot(d)
         before = _screen_signature(snap)
         pressed_row = _row_at(snap, (x, y))
@@ -4354,6 +4467,8 @@ def _react_at_row(d, reaction, like, surface, refind=None,
         return "stopped"
     if tray:
         pt = _find_reaction_by_label(d, reaction)
+        if pt and _in_composer_zone(d, pt):
+            pt = None                    # never a point inside the bar zone
         if pt:
             try:
                 d.click(*pt); time.sleep(0.8)
@@ -4362,6 +4477,10 @@ def _react_at_row(d, reaction, like, surface, refind=None,
             except Exception as e:
                 return f"react-failed:tap:{e}"
         points = find_reaction_tray_points(d, like_point=like)
+        if idx < len(points) and _in_composer_zone(d, points[idx]):
+            print("    [react] that reaction sits over the comment box's "
+                  "suggestions - not tapping it")
+            return "react-failed:tray-covered"
         if idx < len(points):
             try:
                 d.click(*points[idx]); time.sleep(0.8)

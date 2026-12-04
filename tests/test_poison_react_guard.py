@@ -159,6 +159,102 @@ class StrayDraftTests(unittest.TestCase):
                 self.assertEqual(phone.cleared, [])
 
 
+STICKERS = [node("view.ViewGroup", (x, 1340, x + 108, 1448)) for x in range(0, 648, 108)]
+STICKER_CLOSE = node("view.ViewGroup", (648, 1356, 720, 1428))
+TAGLISH_BOX = node("widget.MultiAutoCompleteTextView", (116, 1472, 472, 1540),
+                   text="Sumulat ng comment...")
+
+
+class SuggestionBarTests(unittest.TestCase):
+    """Sticker suggestions (6 stickers + its own close button) and the emoji
+    strip, measured on the fleet's screens. Pressing a sticker POSTS it."""
+
+    def test_sticker_suggestions_and_their_close_button_are_recognised(self):
+        bar = P._composer_popup(Phone(screen(STICKERS + [STICKER_CLOSE, TAGLISH_BOX])))
+        self.assertEqual(len(bar["cells"]), 6)
+        self.assertEqual(bar["close"], (684, 1392))
+        self.assertEqual(bar["bounds"], (0, 1340, 720, 1448))
+
+    def test_the_emoji_strip_is_a_bar_without_a_close_button(self):
+        bar = P._composer_popup(Phone(screen(EMOJI_STRIP + [COMPOSER])))
+        self.assertEqual(len(bar["cells"]), 8)
+        self.assertIsNone(bar["close"])
+        self.assertIsNone(P._composer_popup(Phone(screen(ACTION_ROW + [COMPOSER]))))
+
+    def test_nothing_on_a_sticker_is_ever_pressed(self):
+        phone = Phone(screen(STICKERS + [STICKER_CLOSE, TAGLISH_BOX]))
+        self.assertEqual(P._composer_band_top(phone), 1340)
+        for x in range(54, 648, 108):
+            self.assertTrue(P._in_composer_zone(phone, (x, 1394)))
+
+    def test_clearing_presses_only_the_close_button(self):
+        class LivePhone(Phone):
+            def __init__(self):
+                super().__init__(screen(STICKERS + [STICKER_CLOSE, TAGLISH_BOX]))
+                self.clicks = []
+
+            def click(self, x, y):
+                self.clicks.append((x, y))
+                self.xml = screen(ACTION_ROW + [TAGLISH_BOX])   # the bar is gone
+
+        phone = LivePhone()
+        with patch.object(P.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(P.clear_composer_popup(phone))
+        self.assertEqual(phone.clicks, [(684, 1392)])
+
+    def test_the_emoji_strip_is_never_pressed_only_the_keyboard_is_closed(self):
+        class LivePhone(Phone):
+            serial = "BOX1"
+
+            def __init__(self):
+                super().__init__(screen(EMOJI_STRIP + [COMPOSER]))
+                self.clicks, self.keys = [], []
+
+            def click(self, x, y):
+                self.clicks.append((x, y))
+
+            def press(self, key):
+                self.keys.append(key)
+
+        for keyboard in (False, True):
+            with self.subTest(keyboard=keyboard):
+                phone = LivePhone()
+                with patch.object(P, "_keyboard_shown", return_value=keyboard), \
+                        patch.object(P.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+                    P.clear_composer_popup(phone)
+                self.assertEqual(phone.clicks, [])
+                self.assertEqual(phone.keys, ["back"] if keyboard else [])
+
+    def test_a_swipe_never_starts_on_a_sticker(self):
+        phone = Phone(screen(STICKERS + [STICKER_CLOSE, TAGLISH_BOX]))
+        for start in (0.85, 0.72):
+            with self.subTest(start=start):
+                x1, y1, x2, y2 = P._swipe_path(P.TouchMap(phone), start, start - 0.3)
+                self.assertLess(y1, 1340)
+
+    def test_a_like_button_under_the_bar_is_not_pressed(self):
+        class LivePhone(Phone):
+            serial = None
+
+            def __init__(self):
+                super().__init__(screen(STICKERS + [STICKER_CLOSE, TAGLISH_BOX]))
+                self.long_clicks = []
+
+            def long_click(self, *args):
+                self.long_clicks.append(args)
+
+            def click(self, *args):
+                pass                     # the close button "fails" to close it
+
+        phone = LivePhone()
+        with patch.object(P, "_fb_foreground", return_value=True), \
+                patch.object(P, "stop_requested", return_value=False), \
+                patch.object(P.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            status = P._react_at_row(phone, "love", (54, 1394), "post", refind=lambda: None)
+        self.assertEqual(status, "react-failed:like-covered")
+        self.assertEqual(phone.long_clicks, [])
+
+
 class LongPressTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

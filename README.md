@@ -99,6 +99,14 @@ and on a box of eight Redmi 9 phones.
   at most 4 controls, and nothing level with or below the comment box (or the
   strip above it) counts. Remembered Like spots there are refused, and a stray
   draft is cleared before reacting.
+- **Pop-ups over the comment box are never pressed** (2.0.16). Facebook Lite raises
+  suggestion bars right above the comment box, exactly where the Like row and the
+  reaction box appear: the quick-emoji strip (8 cells, 119 real screens) and sticker
+  suggestions (6 stickers plus a close button; pressing a sticker posts it). Any
+  such bar is recognized, nothing inside it is ever pressed (no Like, no reaction,
+  no swipe start), sticker suggestions are closed with their own close button, the
+  emoji strip only through Back when the keyboard is open, and the run reacts
+  above them.
 - **The reaction box check ignores other apps.** Launcher icons passed it on 39
   non-Facebook screens, and the next tap opened an app. Only Facebook Lite's own
   pictures above the comment box count now.
