@@ -1,5 +1,6 @@
 """The suite build adds its hook without replacing upstream packaging behavior."""
 import builtins
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -23,7 +24,9 @@ class AdapterSpecTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # Resolved, like the paths the adapter builds: Windows runners spell
+        # the temp folder RUNNER~1 (8.3) but resolve it to runneradmin.
+        self.root = Path(os.path.realpath(self.temp.name))
         self.vendor = self.root / 'FBVenom'
         self.vendor.mkdir()
         (self.vendor / 'FBVenom.spec').write_bytes(UPSTREAM)

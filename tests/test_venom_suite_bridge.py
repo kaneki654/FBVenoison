@@ -16,6 +16,11 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
+# Captured before any test clears os.environ: a Windows child process cannot
+# start Winsock without SYSTEMROOT (WinError 10106 on the GitHub runner).
+_OS_ESSENTIALS = {key: value for key, value in os.environ.items()
+                  if key.upper() in ("SYSTEMROOT", "WINDIR", "PATH", "PATHEXT",
+                                     "TEMP", "TMP", "COMSPEC")}
 VENOM = ROOT / "FBVenom"
 
 
@@ -244,7 +249,9 @@ class SuiteBridgeTests(unittest.TestCase):
                 runpy.run_path(entry, run_name='__main__')
         """)
         assigned = ["A%02d" % n for n in range(20)]
-        environment = dict(os.environ, QT_QPA_PLATFORM="offscreen",
+        environment = dict(_OS_ESSENTIALS)
+        environment.update(os.environ)
+        environment.update(QT_QPA_PLATFORM="offscreen",
                            FBVENOISON_DEVICES=",".join(assigned),
                            FBVENOISON_AUTHED="1", ADB_PATH="/suite/shared-adb")
         result = subprocess.run([sys.executable, "-c", probe, str(VENOM), str(ROOT)],

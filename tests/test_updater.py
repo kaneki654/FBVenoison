@@ -83,7 +83,8 @@ class VerificationTests(unittest.TestCase):
             with patch.object(updater, "_open_url", return_value=Response(PACKAGE, len(PACKAGE))):
                 output = Path(updater.download_release(manifest(), directory, progress.append))
             self.assertEqual(output.read_bytes(), PACKAGE)
-            self.assertEqual(output.parent, Path(directory))
+            self.assertEqual(Path(os.path.realpath(output.parent)),
+                             Path(os.path.realpath(directory)))
             self.assertEqual(progress[-1], 100)
             self.assertFalse(list(Path(directory).glob("*.part")))
             # A failed replacement cannot overwrite an already verified file.

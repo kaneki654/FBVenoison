@@ -44,7 +44,9 @@ class PrivateSettingsTests(unittest.TestCase):
         executable = Path(self.temp.name) / "fbpoison.exe"
         with patch.object(private.sys, "frozen", True, create=True), \
                 patch.object(private.sys, "executable", str(executable)):
-            self.assertEqual(private.settings_path(), self.file)
+            # Same folder, whatever 8.3 spelling Windows gave the temp path.
+            self.assertEqual(Path(os.path.realpath(private.settings_path())),
+                             Path(os.path.realpath(self.file)))
 
 
 if __name__ == "__main__":
