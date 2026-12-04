@@ -92,7 +92,8 @@ class VerificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     updater.download_release(manifest(), directory)
             self.assertEqual(output.read_bytes(), PACKAGE)
-            self.assertEqual(list(Path(directory).iterdir()), [output])
+            self.assertEqual([Path(os.path.realpath(p)) for p in Path(directory).iterdir()],
+                             [Path(os.path.realpath(output))])
 
     def test_incomplete_and_oversized_downloads_are_removed(self):
         with tempfile.TemporaryDirectory() as directory:

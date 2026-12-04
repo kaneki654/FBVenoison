@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # start Winsock without SYSTEMROOT (WinError 10106 on the GitHub runner).
 _OS_ESSENTIALS = {key: value for key, value in os.environ.items()
                   if key.upper() in ("SYSTEMROOT", "WINDIR", "PATH", "PATHEXT",
-                                     "TEMP", "TMP", "COMSPEC")}
+                                     "TEMP", "TMP", "COMSPEC", "USERPROFILE",
+                                     "HOMEDRIVE", "HOMEPATH", "HOME",
+                                     "LOCALAPPDATA", "APPDATA")}
 VENOM = ROOT / "FBVenom"
 
 
@@ -58,7 +60,9 @@ class SuiteBridgeTests(unittest.TestCase):
         self.modules = self.enterContext(patch.dict(sys.modules, {
             "core": self.core, "auth": self.auth, "usb_internet": self.usb,
             "updater": self.updater, "venom_bridge": bridge}))
-        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        # Clear the suite's own variables, keep the OS's: on Windows Path.home()
+        # needs USERPROFILE and a child process needs SYSTEMROOT.
+        self.enterContext(patch.dict(os.environ, _OS_ESSENTIALS, clear=True))
 
     def test_standalone_keeps_discovery_key_gate_and_usb_functions(self):
         self.assertFalse(bridge.apply())
