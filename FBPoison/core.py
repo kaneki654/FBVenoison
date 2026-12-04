@@ -923,10 +923,73 @@ def run(args, serial=None, timeout=60):
                            encoding="utf-8", errors="replace")
         return p.returncode, (p.stdout or ""), (p.stderr or "")
     except subprocess.TimeoutExpired:
+        if getattr(_link_check, "active", False):
+            return 1, "", "timeout"        # heal_hung_link's own probe
+        # The command is NOT retried: a press that timed out may have landed,
+        # and a reaction must never be tapped twice. Only the link is fixed.
+        if serial and args and args[0] in ("shell", "exec-out"):
+            heal_hung_link(serial)
         return 1, "", "timeout"
     except UnicodeError as e:
         print(f"  [adb] output decode failed: {e}")
         return 1, "", "decode-error"
+
+
+# A phone's USB link can hang while ADB still lists it as "device" - measured
+# with FBVenom on a Redmi 9 phone box (cascaded USB 2.0 hubs): two phones on one
+# sub-hub stopped answering for 7+ minutes, every command ran into its timeout,
+# and `adb -s <serial> reconnect` healed both within a second.
+HUNG_LINK_PROBE = 5.0
+HUNG_LINK_RETRY = 30.0
+HUNG_LINK_RECOVER = 15.0
+_link_healed_at = {}
+_link_heal_lock = threading.Lock()
+_link_check = threading.local()
+
+
+def _link_answers(serial):
+    rc, out, _ = run(["shell", "echo", "ok"], serial=serial,
+                     timeout=HUNG_LINK_PROBE)
+    return rc == 0 and "ok" in (out or "")
+
+
+def heal_hung_link(serial):
+    """Reconnect a phone ADB still lists as "device" but that stopped answering.
+
+    Checks first (a slow command on a healthy phone is left alone), at most one
+    reconnect per phone every HUNG_LINK_RETRY seconds; missing, offline and
+    unauthorized phones are wait_online()'s job. True when the phone answers.
+    """
+    if not serial or stop_requested() or getattr(_link_check, "active", False):
+        return False
+    _link_check.active = True
+    try:
+        if device_state(serial) != "device":
+            return False
+        if _link_answers(serial):
+            return True
+        now = time.time()
+        with _link_heal_lock:
+            if now - _link_healed_at.get(serial, float("-inf")) < HUNG_LINK_RETRY:
+                return False
+            _link_healed_at[serial] = now
+        print(f"  [adb] {serial} is listed but stopped answering (hung USB "
+              f"link) - reconnecting it")
+        run(["reconnect"], serial=serial, timeout=15)
+        deadline = time.time() + HUNG_LINK_RECOVER
+        while time.time() < deadline:
+            if stop_requested():
+                return False
+            if _link_answers(serial):
+                print(f"  [adb] {serial} answers again after the reconnect.")
+                time.sleep(1.5)
+                dismiss_system_popup(serial)
+                return True
+            time.sleep(1.0)
+        print(f"  [adb] {serial} still not answering - check its cable and hub.")
+        return False
+    finally:
+        _link_check.active = False
 
 _BOX_ROLE = "poison"
 
@@ -1134,6 +1197,32 @@ def normalize_url(raw):
     query = _drop_fb_tracking(parts.query)
     return urllib.parse.urlunsplit(("https", clean_host, path, query, ""))
 
+# Two links pasted into one box arrive glued (".../share/p/AAA/https://www.
+# facebook.com/share/p/BBB/"). Read as ONE link, the "//" collapse turns it into
+# a path Facebook Lite opens on the news feed, and every phone reopened it for
+# every account (measured with FBVenom on 2026-11-22: ~13 min per account). A
+# second link starts wherever a scheme or a bare facebook.com host appears
+# INSIDE the first - never as a query value (l.php?u=...), never encoded.
+_GLUED_LINK_RE = re.compile(
+    r"(?i)(?<=\S)(?<![=&?#.])(?<!://)(?<!%2F)"
+    r"(?=(?:https?://|(?:facebook|fb)://|"
+    r"(?:(?:www|m|web|mbasic|touch|mobile|business)\.)?facebook\.com/|"
+    r"fb\.(?:watch|me|gg)/))")
+
+
+def split_links(raw):
+    """Every Facebook link in pasted text, in order, each normalized."""
+    text = html.unescape(str(raw or "")).replace("\\/", "/")
+    text = re.sub(r"(?i)\b(https?|facebook|fb):/(?!/)", r"\1://", text)
+    text = _GLUED_LINK_RE.sub(" ", text)
+    links = []
+    for piece in text.split():
+        url = normalize_url(piece)
+        if url and url not in links:
+            links.append(url)
+    return links
+
+
 def parse_action_mode(mode):
     raw     = (mode or "").strip().lower()
     compact = re.sub(r"[^a-z]+", "", raw)
@@ -1220,11 +1309,24 @@ def wake_and_unlock(serial):
             run(["shell", "input", "keyevent", "224"], serial=serial)
             if not abort_sleep(1.5):
                 return
+            # MIUI raises its pocket guard on every screen-on when the top
+            # sensor is covered - always, inside a phone box.
+            dismiss_system_popup(serial)
         _, out, _ = run(["shell", "dumpsys", "window"], serial=serial)
-        keyguard_active = ("mKeyguard" in out and
-                           "mKeyguardOccluded=true" not in out and
-                           ("isStatusBarKeyguard" in out or
-                            "mKeyguardDrawComplete" in out))
+        # Only a keyguard that is really SHOWING gets the unlock swipe. The
+        # strings "mKeyguard" and "mKeyguardDrawComplete" appear on an UNLOCKED
+        # phone too, and "mKeyguardOccluded=true" is absent exactly when it is
+        # unlocked - so the old test was true with Facebook open, and this
+        # function swiped bottom-to-top through the post up to three times
+        # before every open and every reaction. FBVenom fixed the same test;
+        # this tests the VALUES, as it does.
+        keyguard_active = any(m in out for m in (
+            "mDreamingLockscreen=true",
+            "isStatusBarKeyguard=true",
+            "mKeyguardShowing=true",
+            "keyguardShowing=true",
+            "mShowingLockscreen=true",
+        ))
         if not keyguard_active:
             return
         w, h = 720, 1600
@@ -1307,6 +1409,7 @@ def safe_dump(dev):
             xml = dev.dump_hierarchy()
         except Exception:
             if serial:
+                heal_hung_link(serial)
                 wait_online(serial)
             else:
                 time.sleep(1.0)
@@ -1321,6 +1424,10 @@ def safe_dump(dev):
             return xml                     # got the Facebook window
         if not serial or not fb_foreground(serial):
             return xml                     # can't verify, or FB really isn't up
+        # A window that never goes away by itself (MIUI's pocket guard, "Use
+        # USB for") would make every retry below read the same nothing.
+        if dismiss_system_popup(serial):
+            continue
         if attempt == 0:
             got_junk = True
         # Waiting alone was not enough. uiautomator dumps the ACTIVE window and
@@ -1371,6 +1478,7 @@ def safe_window_size(dev):
             return sz
         except Exception:
             if serial:
+                heal_hung_link(serial)
                 wait_online(serial)
             else:
                 time.sleep(2)
@@ -1384,6 +1492,81 @@ def forget_window_size(serial=None):
             _wsize_cache.pop(serial, None)
         else:
             _wsize_cache.clear()
+    with _density_lock:
+        if serial:
+            _density_cache.pop(serial, None)
+            _density_retry_at.pop(serial, None)
+        else:
+            _density_cache.clear()
+            _density_retry_at.clear()
+
+
+# ── Screen density ─────────────────────────────────────────────────────────
+# Every size limit in the screen detectors is in PIXELS, measured on the
+# fleet's 720-px phones (1.75-2.0 px per dp). Facebook Lite lays out in dp, so
+# a denser screen draws the same control bigger: the reel rail is 148x176 px on
+# a 1080-px Redmi 9 (2.75 px/dp) against a 140x175 limit, the gap between its
+# buttons 198 px against 144 on the itel - 72 dp on both. px() carries a
+# fleet-measured size to THIS screen; on the fleet's own phones px(n) == n.
+REF_PX_PER_DP = 2.0
+DENSITY_RETRY = 30.0
+_density_cache = {}
+_density_retry_at = {}
+_density_lock = threading.Lock()
+
+
+def _read_px_per_dp(dev):
+    try:
+        if not isinstance(dev, u2.Device):
+            return None
+        info = dev.info or {}
+        dp_width = float(info.get("displaySizeDpX") or 0)
+        px_width = float(info.get("displayWidth") or 0)
+        if dp_width > 0 and px_width > 0:
+            return px_width / dp_width
+    except Exception:
+        pass
+    return None
+
+
+def px_per_dp(dev):
+    """Pixels per dp of this phone's screen (cached per phone)."""
+    serial = getattr(dev, "serial", None)
+    retry_at = 0.0
+    if serial:
+        with _density_lock:
+            hit = _density_cache.get(serial)
+            retry_at = _density_retry_at.get(serial, 0.0)
+        if hit:
+            return hit
+    if time.time() >= retry_at:
+        value = _read_px_per_dp(dev)
+        if value is not None and 1.0 <= value <= 6.0:
+            if serial:
+                with _density_lock:
+                    _density_cache[serial] = value
+            return value
+        if serial and isinstance(dev, u2.Device):
+            with _density_lock:
+                _density_retry_at[serial] = time.time() + DENSITY_RETRY
+    try:
+        short_side = float(min(safe_window_size(dev)[:2]))
+    except Exception:
+        return REF_PX_PER_DP
+    return max(1.0, short_side / 360.0)
+
+
+def dp_scale(dev):
+    """How many times bigger than on the fleet's phones; never below 1."""
+    return max(1.0, px_per_dp(dev) / REF_PX_PER_DP)
+
+
+def _scaler(dev):
+    """px(n): a size of n pixels on the fleet's phones, on this screen."""
+    k = dp_scale(dev)
+    if k <= 1.0:
+        return lambda n: n
+    return lambda n: int(round(n * k))
 
 def poll_until(check, timeout, interval=0.4):
     deadline = time.time() + timeout
@@ -1402,6 +1585,45 @@ def poll_until(check, timeout, interval=0.4):
 def fb_foreground(serial):
     _, out, _ = run(["shell", "dumpsys", "window", "windows"], serial=serial)
     return FB_PACKAGE in out
+
+# Both measured on a Redmi 9 box (MIUI 12): "Use USB for" appears on every USB
+# (re)connect (Back = Cancel); MIUI's pocket guard ("Don't cover the earphone
+# area. To turn this feature off, press the Volume up button.") appears on
+# every screen-on when the box covers the top sensor. The guard is invisible in
+# screenshots but holds focus: dumps return only the navigation bar and taps do
+# not reach the app. Back does not close it; Volume up does, setting untouched.
+_DISMISSABLE_POPUPS = (
+    ("ScreenOnProximitySensorGuide", "KEYCODE_VOLUME_UP",
+     "MIUI's 'Don't cover the earphone area' guard"),
+    ("Settings$UsbDetailsActivity", "KEYCODE_BACK",
+     "the phone's 'Use USB for' pop-up"),
+)
+
+
+def dismiss_system_popup(serial):
+    """Close the known system windows holding focus over Facebook Lite."""
+    closed = False
+    for _ in range(3):
+        try:
+            _, out, _ = run(["shell", "dumpsys", "window"], serial=serial)
+        except Exception:
+            return closed
+        hit = None
+        for line in out.splitlines():
+            if "mCurrentFocus" not in line:
+                continue
+            hit = next((p for p in _DISMISSABLE_POPUPS if p[0] in line), None)
+            if hit:
+                break
+        if hit is None:
+            return closed
+        name, key, label = hit
+        run(["shell", "input", "keyevent", key], serial=serial)
+        print(f"    [{serial}] closed {label}")
+        closed = True
+        time.sleep(0.6)
+    return closed
+
 
 def post_ready(d):
     """Is there a single item on screen that a reaction could be aimed at?"""
@@ -1863,6 +2085,7 @@ class Snapshot:
         self.serial = getattr(dev, "serial", None)
         self._xml = safe_dump(dev)
         self._size = safe_window_size(dev)
+        px_per_dp(dev)              # cache the live density for frozen reads
 
     def dump_hierarchy(self, *a, **k):
         return self._xml
@@ -1914,13 +2137,17 @@ def _find_reaction_by_label(d, reaction):
     root   = hierarchy_root(d)
     if root is None:
         return None
+    band = _composer_band_top(d)
     for node in root.iter("node"):
+        package = node.attrib.get("package")
+        if package and package != FB_PACKAGE:
+            continue                     # another app's "Love" is no reaction
         desc = (node.attrib.get("content-desc") or
                 node.attrib.get("text") or "").lower().strip()
         for lbl in labels:
             if lbl in desc:
                 b = parse_bounds(node.attrib.get("bounds"))
-                if b:
+                if b and not (band is not None and center(b)[1] >= band):
                     return center(b)
     return None
 
@@ -1934,9 +2161,18 @@ def _wait_for_reaction_tray(d, timeout=5.0):
                 return True
         root = hierarchy_root(d)
         if root is not None:
+            # Launcher icons are ImageViews of exactly this size, spread across
+            # the screen: on the home screen this check used to say "the tray
+            # is open" and the next tap opened an app. And the quick-emoji
+            # strip above the comment box is never the reaction box.
+            band = _composer_band_top(d)
+            px = _scaler(d)
             imgs = []
             for node in root.iter("node"):
                 if node.attrib.get("class") != "android.widget.ImageView":
+                    continue
+                package = node.attrib.get("package")
+                if package and package != FB_PACKAGE:
                     continue
                 b = node.attrib.get("bounds", "")
                 try:
@@ -1951,7 +2187,9 @@ def _wait_for_reaction_tray(d, timeout=5.0):
                     # is what actually identifies a tray; the size window only
                     # has to keep out icons, and the reel rail's own glyphs are
                     # 64px Views, not ImageViews.
-                    if 70 <= w <= 140 and 70 <= h <= 140:
+                    if px(70) <= w <= px(140) and px(70) <= h <= px(140):
+                        if band is not None and (y1 + y2) // 2 >= band:
+                            continue
                         imgs.append(((x1 + x2) // 2, (y1 + y2) // 2))
                 except Exception:
                     pass
@@ -1970,22 +2208,29 @@ def find_reaction_tray_points(d, like_point=None):
 
     root = hierarchy_root(d)
     if root is not None:
+        px = _scaler(d)
+        band = _composer_band_top(d)
         icons = []
         for node in root.iter("node"):
             if node.attrib.get("class") != "android.widget.ImageView":
+                continue
+            package = node.attrib.get("package")
+            if package and package != FB_PACKAGE:
                 continue
             b = parse_bounds(node.attrib.get("bounds"))
             if not b:
                 continue
             bw, bh = b[2]-b[0], b[3]-b[1]
-            if 85 <= bw <= 130 and 85 <= bh <= 130:
+            if px(85) <= bw <= px(130) and px(85) <= bh <= px(130):
                 cx, cy = center(b)
-                if like_point is None or cy < like_point[1] + 10:
+                if band is not None and cy >= band:
+                    continue             # the quick-emoji strip, not the tray
+                if like_point is None or cy < like_point[1] + px(10):
                     icons.append((cx, cy))
         if icons:
             bands = {}
             for cx, cy in icons:
-                bands.setdefault(round(cy / 35), []).append((cx, cy))
+                bands.setdefault(round(cy / px(35)), []).append((cx, cy))
             rows = [sorted(v) for v in bands.values() if len(v) >= 3]
             rows.sort(key=lambda r: r[0][1])
             if len(rows) >= 2 and len(rows[0]) == 3 and len(rows[1]) == 4:
@@ -2153,6 +2398,7 @@ def _reel_action_stack(d, trust_reel=None):
     if not trust_reel and _has_post_action_row(d):
         return None
     width, height = safe_window_size(d)
+    px = _scaler(d)
     col = []
     for b in clickable_bounds(d):
         x1, y1, x2, y2 = b
@@ -2161,7 +2407,7 @@ def _reel_action_stack(d, trust_reel=None):
         cx = (x1 + x2) // 2
         if cx < int(width * 0.82):
             continue
-        if w < 35 or w > 140 or h < 40 or h > 175:
+        if w < px(35) or w > px(140) or h < px(40) or h > px(175):
             continue
         if y1 < int(height * 0.42):
             continue
@@ -2171,11 +2417,11 @@ def _reel_action_stack(d, trust_reel=None):
     col.sort(key=lambda b: b[1])
     stack = [col[0]]
     for b in col[1:]:
-        if b[1] - stack[-1][1] >= 60:
+        if b[1] - stack[-1][1] >= px(60):
             stack.append(b)
     if len(stack) < 3:
         return None
-    if stack[-1][1] - stack[0][1] < 120:
+    if stack[-1][1] - stack[0][1] < px(120):
         return None
     if center(stack[0])[1] > int(height * 0.88):
         return None
@@ -2249,6 +2495,107 @@ def _composer_node_in_view(d):
         return False
 
 
+# The comment box's empty-state hints, in every layout seen on the fleet
+# (shared with FBVenom): English, Taglish and "Comment as <account name>".
+_COMPOSER_HINTS = ("write a comment", "write a public comment", "add a comment",
+                   "magsulat ng komento", "sumulat ng komento")
+_COMPOSER_HINT_PREFIXES = ("comment as ", "write a ", "add a comment",
+                           "sumulat ng ", "magsulat ng ", "mag-comment",
+                           "mag-komento", "magkomento")
+
+
+def _composer_is_placeholder(value):
+    """True when the comment field shows its empty-state hint, in any layout."""
+    value = " ".join(str(value or "").lower().split()).rstrip(" .…")
+    return value in _COMPOSER_HINTS or value.startswith(_COMPOSER_HINT_PREFIXES)
+
+
+def _fb_comment_box(d, with_text=False):
+    """Facebook Lite's comment box - the lowest editable Facebook Lite field.
+
+    Returns its bounds (or (bounds, text) with with_text), or None.
+    """
+    root = hierarchy_root(d)
+    if root is None:
+        return None
+    best = None
+    for node in root.iter("node"):
+        attrs = node.attrib
+        cls = attrs.get("class", "")
+        if not ("EditText" in cls or "AutoCompleteTextView" in cls
+                or attrs.get("editable") == "true"):
+            continue
+        package = attrs.get("package")
+        if package and package != FB_PACKAGE:
+            continue
+        b = parse_bounds(attrs.get("bounds"))
+        if b and (best is None or b[1] > best[0][1]):
+            best = (b, attrs.get("text", ""))
+    if best is None:
+        return None
+    return best if with_text else best[0]
+
+
+def _composer_band_top(d):
+    """The y where the comment-box zone starts, or None.
+
+    The zone is the comment box itself plus the quick-emoji strip Facebook Lite
+    raises right above it while the box has focus: one row of 8 equal cells
+    (❤️🙌🔥👏😢😍😮😂, 90x112 px each on a 720-px phone, its bottom 22 px above
+    the box). Nothing at or below this y is the post's Like row or a reaction
+    box. Measured on the fleet's 552 "no-tray" react failures (Sep-Nov 2026):
+    on 119 the strip had been taken for the Like row - its first cell, the red
+    heart, was long-pressed as "Like", and a long-press on a strip cell TYPES
+    that emoji, so the retry left "❤️❤️" sitting in the comment box.
+    """
+    try:
+        box = _fb_comment_box(d)
+        if box is None:
+            return None
+        width, _ = safe_window_size(d)
+        px = _scaler(d)
+        cells = [b for b in clickable_bounds(d)
+                 if b[3] <= box[1] and box[1] - b[3] <= px(60)
+                 and (b[2] - b[0]) < width * 0.3]
+        if (len(cells) >= 6 and min(b[0] for b in cells) <= width * 0.05
+                and max(b[2] for b in cells) >= width * 0.95):
+            return min(box[1], min(b[1] for b in cells))
+        return box[1]
+    except Exception:
+        return None
+
+
+def _in_composer_zone(d, point, band=None):
+    """True when `point` falls in the comment box or the strip above it."""
+    band = _composer_band_top(d) if band is None else band
+    return band is not None and point[1] >= band
+
+
+def _clear_stray_draft(d):
+    """Empty the comment box if a press typed into it.
+
+    A reaction never types. Text in the box during a react is what a press on
+    the quick-emoji strip left behind ("❤️❤️" on 119 real failures), and left
+    there it would ride along with the next comment this account sends.
+    """
+    try:
+        found = _fb_comment_box(d, with_text=True)
+        if not found:
+            return False
+        _, value = found
+        if not str(value or "").strip() or _composer_is_placeholder(value):
+            return False
+        box = d(className="android.widget.MultiAutoCompleteTextView")
+        if not box.exists:
+            box = d(className="android.widget.EditText")
+        box.set_text("")
+        print(f"    [react] cleared {str(value)[:24]!r} that a stray press typed "
+              f"into the comment box")
+        return True
+    except Exception:
+        return False
+
+
 def _composer_in_view(d):
     """True when the comment composer / comments header is on screen.
 
@@ -2269,6 +2616,7 @@ def find_reel_like_point(d, trust_reel=None):
 
 def find_reel_tray_points(d):
     width, height = safe_window_size(d)
+    px = _scaler(d)
     rows = {}
     for b in clickable_bounds(d):
         x1, y1, x2, y2 = b
@@ -2276,9 +2624,9 @@ def find_reel_tray_points(d):
         h = y2 - y1
         if w < int(width * 0.08) or w > int(width * 0.20):
             continue
-        if h < 55 or h > 145:
+        if h < px(55) or h > px(145):
             continue
-        rows.setdefault(y1 // 14, []).append(b)
+        rows.setdefault(y1 // px(14), []).append(b)
     for _, row in sorted(rows.items()):
         row = sorted(row, key=lambda b: b[0])
         if len(row) >= 7:
@@ -2560,17 +2908,19 @@ def discover_action_row(d, probes=6, steps=16):
 def _post_action_rows(d):
     """Every action row on screen, top first, each as its cells left to right."""
     width, height = safe_window_size(d)
+    px = _scaler(d)
     tm = TouchMap(d)
+    band = _composer_band_top(d)
     rows = {}
     found = []
     for b in tm.clicks:
         x1, y1, x2, y2 = b
         bw, bh = x2 - x1, y2 - y1
-        if bh < 40 or bh > 140:
+        if bh < px(40) or bh > px(140):
             continue
         if bw < int(width * 0.12) or bw > int(width * 0.55):
             continue
-        rows.setdefault(round((y1 + y2) / 2 / 26), []).append(b)
+        rows.setdefault(round((y1 + y2) / 2 / px(26)), []).append(b)
     for _, row in sorted(rows.items()):
         row = sorted(row, key=lambda b: b[0])
         # Two shapes of action row exist on this build:
@@ -2588,6 +2938,12 @@ def _post_action_rows(d):
         if len(row) >= 3:
             row = [b for b in row if (b[2] - b[0]) <= int(width * 0.42)]
             if len(row) < 3:
+                continue
+            # A post's action row has at most 4 controls (Like, Comment,
+            # Share, Send). The quick-emoji strip over the comment box has 8
+            # equal cells of 0.125w - just past the 0.12w floor - and was
+            # taken for the Like row, its red heart for "Like".
+            if len(row) > 4:
                 continue
         elif len(row) == 2:
             # Two wide cells are an action row only when they TILE the screen -
@@ -2621,6 +2977,10 @@ def _post_action_rows(d):
         #                            look like a reactable post
         cy = center(row[0])[1]
         if cy < int(height * 0.20) or cy > int(height * 0.92):
+            continue
+        # Nothing level with or below the comment box is the post's Like row:
+        # that is the box, its quick-emoji strip, or the keyboard.
+        if band is not None and cy >= band:
             continue
         # A link, hashtag or tagged name inside the caption - or a comment's
         # own Like / Reply - is never the post's Like button. A caption line
@@ -2815,13 +3175,13 @@ def _selection_bar_showing(d):
             x1, y1, x2, y2 = b
             if not (1 <= x1 <= 8):
                 continue
-            if not (width - 8 <= x2 <= width - 1):
+            if not (width - _scaler(d)(8) <= x2 <= width - 1):
                 continue
-            if not (30 <= (y2 - y1) <= 90):
+            if not (_scaler(d)(30) <= (y2 - y1) <= _scaler(d)(90)):
                 continue
             if y1 < int(height * 0.90):
                 continue
-            if y2 > height - 10:
+            if y2 > height - _scaler(d)(10):
                 continue
             return True
         return False
@@ -3655,7 +4015,7 @@ def remember_geometry(d, surface, like=None, long_press=None):
             entry["like"] = [round(like[0] / float(w), 4),
                              round(like[1] / float(h), 4)]
         if long_press:
-            entry["long_press"] = round(float(long_press), 2)
+            entry["long_press"] = round(min(float(long_press), LONG_PRESS_MAX), 2)
         entry["misses"] = 0
         entry["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
         _geom_save()
@@ -3673,6 +4033,9 @@ def recall_like(d, surface):
     return int(like[0] * w), int(like[1] * h)
 
 
+LONG_PRESS_MAX = 2.0
+
+
 def recall_long_press(d, surface, default=1.5):
     keyed = _geom_key(d, surface)
     if not keyed:
@@ -3684,7 +4047,7 @@ def recall_long_press(d, surface, default=1.5):
         hold = float(hold)
     except (TypeError, ValueError):
         return default
-    return hold if 0.5 <= hold <= 4.0 else default
+    return min(hold, LONG_PRESS_MAX) if 0.5 <= hold <= 4.0 else default
 
 
 def note_geometry_miss(d, surface):
@@ -3722,6 +4085,9 @@ def _clickable_at(d, point):
     """
     try:
         width, _ = safe_window_size(d)
+        px = _scaler(d)
+        if _in_composer_zone(d, point):
+            return False                # the comment box or its emoji strip
         tm = TouchMap(d)
         if tm.risk(point) == RISK_LINK:
             return False                # a caption link now sits there
@@ -3729,7 +4095,7 @@ def _clickable_at(d, point):
             if not (b[0] <= point[0] <= b[2] and b[1] <= point[1] <= b[3]):
                 continue
             bw, bh = b[2] - b[0], b[3] - b[1]
-            if not (40 <= bh <= 140):
+            if not (px(40) <= bh <= px(140)):
                 continue
             if not (int(width * 0.10) <= bw <= int(width * 0.60)):
                 continue
@@ -3807,6 +4173,9 @@ def react(d, reaction):
         print(f"    [react] {seen} on screen, not the target item - "
               f"refusing to react here")
         return "react-failed:not-on-target-post"
+    # A reaction never types: anything in the comment box now was left by a
+    # stray press (an earlier attempt, an earlier run) - clear it first.
+    _clear_stray_draft(d)
     # One question decides everything from here: what is actually on screen?
     # Not what the link said - the same /share/p/ id is a post for one item and
     # a reel for the next, and that guess is what refused reels and photos.
@@ -3923,7 +4292,7 @@ def _react_at_row(d, reaction, like, surface, refind=None,
     for attempt in range(2):
         if stop_requested():
             return "stopped"
-        held = hold if attempt == 0 else hold + 0.2
+        held = hold if attempt == 0 else min(hold + 0.2, LONG_PRESS_MAX)
         # Hard invariant, checked immediately before the press: the run only
         # ever acts on the target post inside Facebook Lite. on_post_view() was
         # checked back in react(), but a slow phone can slip - a shade, a
@@ -3966,6 +4335,7 @@ def _react_at_row(d, reaction, like, surface, refind=None,
         undo = undo_stray_press(d, before)
         if undo == "lost":
             return "react-failed:left-post"
+        _clear_stray_draft(d)
         if undo == "returned":
             # It took us OFF the post, so it was a link, not the Like button.
             # Never let the detector offer that shape again this run.
@@ -4175,7 +4545,7 @@ def find_gear_icon(d):
         if cy > int(height * 0.12) or cx < int(width * 0.80):
             continue
         w, h = b[2]-b[0], b[3]-b[1]
-        if 40 <= w <= 100 and 40 <= h <= 100:
+        if _scaler(d)(40) <= w <= _scaler(d)(100) and _scaler(d)(40) <= h <= _scaler(d)(100):
             candidates.append((cx, b))
     if not candidates:
         return None
@@ -4248,7 +4618,8 @@ def confirm_logout_if_needed(d):
         cx, cy = center(b)
         if (int(width*0.15) <= cx <= int(width*0.85) and
                 int(height*0.52) <= cy <= int(height*0.62) and
-                150 <= w <= 260 and 45 <= h <= 90):
+                _scaler(d)(150) <= w <= _scaler(d)(260)
+                and _scaler(d)(45) <= h <= _scaler(d)(90)):
             buttons.append((cx, b))
     if len(buttons) >= 2:
         d.click(*center(sorted(buttons)[0][1]))
@@ -4409,7 +4780,7 @@ def find_switch_account_arrow(d):
         cx, cy = center(b)
         if cx < int(width*0.78) or cy < int(height*0.12) or cy > int(height*0.34):
             continue
-        if 35 <= w <= 90 and 35 <= h <= 90:
+        if _scaler(d)(35) <= w <= _scaler(d)(90) and _scaler(d)(35) <= h <= _scaler(d)(90):
             arrows.append((cy, cx, b))
     if not arrows:
         return None
@@ -4543,7 +4914,7 @@ def find_menu_button_geometric(d):
     # bar is also small and also touches the right edge, so a plain "rightmost
     # near the top" picks Marketplace instead of the hamburger.
     top_y = min(b[1] for b in top)
-    band = [b for b in top if b[1] - top_y <= 40]
+    band = [b for b in top if b[1] - top_y <= _scaler(d)(40)]
     right = max(band, key=lambda b: b[2])
     if right[2] < int(width * 0.80):     # must actually hug the right edge
         return None
@@ -5251,13 +5622,13 @@ def find_send_button(d):
         label = (attrs.get("content-desc") or attrs.get("text") or "").lower()
         if x1 < int(width * 0.85) or x2 > width:
             continue
-        if not (55 <= w <= 90 and 55 <= h <= 90):
+        if not (_scaler(d)(55) <= w <= _scaler(d)(90) and _scaler(d)(55) <= h <= _scaler(d)(90)):
             continue
         if y1 < int(height * 0.40):
             continue
-        if box_y is not None and abs(cy - box_y) > 160:
+        if box_y is not None and abs(cy - box_y) > _scaler(d)(160):
             continue
-        if cy > height - 100:
+        if cy > height - _scaler(d)(100):
             continue
         if any(k in label for k in ("voice", "delete", "enter", "space", "search",
                                      "done", "next", "go", "previous")):
@@ -5696,7 +6067,16 @@ def normalize_targets_for_phones(targets):
     If Facebook cannot expose a canonical destination, the cleaned share URL
     remains in the list and the phone-side opener fallbacks still get a chance.
     """
-    items = [dict(t) for t in (targets or [])]
+    items = []
+    for target in (targets or []):
+        item = dict(target)
+        links = split_links(item.get("url", ""))
+        if len(links) > 1:
+            print(f"  [link] one box held {len(links)} links pasted together - "
+                  f"each runs as its own link: {' + '.join(links)}")
+            items.extend(dict(item, url=link) for link in links)
+        else:
+            items.append(item)
     if not items:
         return []
     if len(items) > 1:
@@ -5749,6 +6129,79 @@ def dedupe_targets(targets, serial=None):
         print(f"    {who}{dropped} duplicate link(s) collapsed - "
               f"{len(uniq)} unique of {len(targets)}")
     return uniq
+
+
+# ── Dead-link breaker ────────────────────────────────────────────────────────
+# A link that can never open used to be reopened by every phone for every
+# account - and in FBPoison a first link that would not open ENDED THE PHONE
+# ("could not reach the post after 6 tries - ending this device"), so one bad
+# first link meant zero reactions fleet-wide. LINK_HEALTH is what the run has
+# learned, shared by every phone. A link that opened anywhere is never written
+# off (some accounts cannot see some posts); one that never opened is written
+# off once accounts that DID open other links failed it on DEAD_LINK_PHONES
+# phones, or DEAD_LINK_ACCOUNTS times on one phone.
+DEAD_LINK_PHONES = 2
+DEAD_LINK_ACCOUNTS = 3
+LINK_OPEN_TRIES = 2          # rounds of open_target_post() per link per account (was 5)
+GATE_ATTEMPTS = 2            # rounds per candidate link for an account's first open
+GATE_LINKS = 3               # how many links may serve as an account's first open
+NO_GATE_ACCOUNTS_STOP = 3    # accounts in a row that open nothing end the phone
+
+
+class LinkHealth:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        with self._lock:
+            self._opened = set()
+            self._failed = {}
+            self._dead = {}
+
+    def opened(self, url):
+        with self._lock:
+            self._opened.add(url)
+
+    def failed(self, url, serial, account):
+        """One failure by an account that opened another link; True when it
+        is the one that writes the link off."""
+        with self._lock:
+            if url in self._opened or url in self._dead:
+                return False
+            seen = self._failed.setdefault(url, set())
+            seen.add((serial, account))
+            phones = {s for s, _ in seen}
+            most_on_one = max(sum(1 for s, _ in seen if s == p) for p in phones)
+            if len(phones) >= DEAD_LINK_PHONES or most_on_one >= DEAD_LINK_ACCOUNTS:
+                self._dead[url] = (f"failed for {len(seen)} account(s) on "
+                                   f"{len(phones)} phone(s) that opened other links, "
+                                   f"and never opened anywhere this run")
+                return True
+            return False
+
+    def is_dead(self, url):
+        with self._lock:
+            return url in self._dead
+
+    def reason(self, url):
+        with self._lock:
+            return self._dead.get(url, "")
+
+
+LINK_HEALTH = LinkHealth()
+
+
+def begin_run():
+    """Start a run with a clean slate: forget what the last run learned."""
+    LINK_HEALTH.reset()
+
+
+def _strike_link(serial, account_num, link_no, url):
+    if LINK_HEALTH.failed(url, serial, account_num):
+        print(f"[{serial}] LINK {link_no} WRITTEN OFF for the rest of the run - "
+              f"{LINK_HEALTH.reason(url)}. Every phone skips it now; the other "
+              f"links keep going. Open it in a browser and fix it.")
 
 
 def react_all_saved_accounts(serial, url_or_targets, reaction="like",
@@ -5808,6 +6261,10 @@ def _react_all_saved_accounts(serial, targets, take_screenshots=False):
 
     wake_and_unlock(serial)
     run(["shell", "svc", "power", "stayon", "true", "usb"], serial=serial)
+    try:
+        dismiss_system_popup(serial)    # a box plugged in moments ago
+    except Exception:
+        pass
 
     results        = RunResults()
     used_accounts  = set()
@@ -5819,9 +6276,8 @@ def _react_all_saved_accounts(serial, targets, take_screenshots=False):
     # of grinding for hours. It has happened: a re-queue path that could fire
     # repeatedly kept a 7-account phone going past "account 154".
     MAX_ACCOUNTS = 60
-    # Each try is a full open_target_post (3 attempts, cold restarts included),
-    # so this is minutes of honest effort before the phone is written off.
-    OPEN_POST_TRIES = 6
+    no_gate_accounts = 0         # accounts in a row that could open no link
+    dead_noted = set()           # written-off links this phone already announced
 
     while True:
         if account_num > MAX_ACCOUNTS:
@@ -5838,61 +6294,100 @@ def _react_all_saved_accounts(serial, targets, take_screenshots=False):
             results.append("stopped")
             break
 
-        # Bounded. This was `while True`, so a phone that could never reach
-        # the post - one unknown locale string in the detectors was enough -
-        # spun here forever printing "retrying in 5s", never reacted, and kept
-        # the whole run from ending, because these device threads are joined.
-        opened = False
+        # ── The gate: open ONE link so this account's state can be read ──
+        # It used to be link 1 only, 6 rounds of open_target_post (3 cold
+        # attempts each), and then "ending this device": a single first link
+        # that could not open - deleted, private, two links pasted together -
+        # stopped every phone with zero reactions. Now each live link may serve
+        # (GATE_LINKS of them, GATE_ATTEMPTS rounds each), written-off links are
+        # skipped, and a gate that opens nothing falls through to the per-link
+        # loop instead of ending the phone.
+        live = [(no, t) for no, t in enumerate(targets, start=1)
+                if not LINK_HEALTH.is_dead(t["url"])]
+        if not live:
+            print(f"[{serial}] every link is written off - nothing left to do "
+                  f"on this phone.")
+            results.append("all-links-dead")
+            break
+        gate_link_no = 0
+        gate_screen = False          # a login/suspension screen answered
         blocked = None
-        for open_try in range(1, OPEN_POST_TRIES + 1):
-            if stop_requested():
-                results.append("stopped")
-                return results
-            try:
-                wake_and_unlock(serial)
-                print(f"[{serial}] opening post for account {account_num}: {url}")
-                # Verified open: lands on the post itself, not the feed.
-                if open_target_post(serial, d, url):
-                    opened = True
+        account_opened = False
+        unproven = []                # links that failed before one opened
+        gate_failed = set()          # links this account already tried as its gate
+        for gate_no, gate_tgt in live[:GATE_LINKS]:
+            gate_url = gate_tgt["url"]
+            for gate_try in range(GATE_ATTEMPTS):
+                if stop_requested():
+                    results.append("stopped")
+                    return results
+                try:
+                    wake_and_unlock(serial)
+                    set_current_post_url(gate_url)
+                    print(f"[{serial}] opening post for account {account_num}: {gate_url}")
+                    # Verified open: lands on the post itself, not the feed.
+                    if open_target_post(serial, d, gate_url):
+                        gate_link_no = gate_no
+                        break
+                    if wait_for_account_block(d, timeout=0):
+                        gate_screen = True
+                        break          # login/suspension screen - handled below
+                except Exception:
+                    pass
+                if stop_requested():
+                    results.append("stopped")
+                    return results
+                # Ask once why the open failed. A checkpoint, a logged-out
+                # session or a suspended account answers the same way to every
+                # attempt, so there is no point spending minutes finding out.
+                try:
+                    why = blocked_reason(d)
+                except Exception:
+                    why = None
+                if why:
+                    print(f"    [!] {serial} {why} - this account cannot open the "
+                          f"link, moving on instead of retrying")
+                    blocked = why
                     break
-                if wait_for_account_block(d, timeout=0):
-                    opened = True
-                    break          # login/suspension screen — handled below
-            except Exception:
-                pass
-            if stop_requested():
-                results.append("stopped")
-                return results
-            # Ask once why the open failed. A checkpoint, a logged-out session
-            # or a suspended account will answer the same way to all six
-            # attempts, so there is no point spending four minutes finding out.
-            try:
-                why = blocked_reason(d)
-            except Exception:
-                why = None
-            if why:
-                print(f"    [!] {serial} {why} - this account cannot open the "
-                      f"link, moving on instead of retrying")
-                blocked = why
+                print(f"    [{serial}] open post failed, retrying in 5s "
+                      f"({gate_try + 1}/{GATE_ATTEMPTS})...")
+                if not abort_sleep(5):
+                    results.append("stopped")
+                    return results
+            if gate_link_no or gate_screen or blocked:
                 break
-            print(f"    [{serial}] open post failed, retrying in 5s "
-                  f"({open_try}/{OPEN_POST_TRIES})...")
-            if not abort_sleep(5):
-                results.append("stopped")
-                return results
-        if not opened:
-            if blocked:
-                # Hand it to the account handling below, which knows how to
-                # log out of a dead account and move to the next one.
-                results.append(blocked)
-                status = "suspended" if blocked == "suspended" else "not-successful"
-            else:
-                print(f"    [!] {serial} could not reach the post after "
-                      f"{OPEN_POST_TRIES} tries - ending this device.")
-                results.append("open-post-failed")
-                break
+            unproven.append((gate_no, gate_url))
+            gate_failed.add(gate_no)
+            print(f"    [{serial}] link {gate_no} will not open for account "
+                  f"{account_num} - trying the next link instead")
+        if gate_link_no:
+            url = targets[gate_link_no - 1]["url"]
+            LINK_HEALTH.opened(url)
+            account_opened = True
+            for failed_no, failed_url in unproven:
+                _strike_link(serial, account_num, failed_no, failed_url)
+            unproven = []
+        if blocked:
+            # Hand it to the account handling below, which knows how to
+            # log out of a dead account and move to the next one.
+            results.append(blocked)
+            status = "suspended" if blocked == "suspended" else "not-successful"
+        elif gate_link_no or gate_screen:
+            no_gate_accounts = 0
+            # A verified post on screen already proves the account is logged
+            # in; only a login/suspension screen needs the watch.
+            status = wait_for_account_block(d, timeout=0 if gate_link_no else 6)
         else:
-            status = wait_for_account_block(d)
+            no_gate_accounts += 1
+            results.append("gate-open-failed")
+            print(f"    [{serial}] no link opened for account {account_num} "
+                  f"({no_gate_accounts} account(s) in a row)")
+            if no_gate_accounts >= NO_GATE_ACCOUNTS_STOP:
+                print(f"[{serial}] SAFETY STOP: {NO_GATE_ACCOUNTS_STOP} accounts in a "
+                      f"row could not open a single link - ending this device.")
+                results.append("safety-stop-no-link-opens")
+                break
+            status = wait_for_account_block(d, timeout=6)
 
         if status == "not-successful":
             results.append(status)
@@ -5966,16 +6461,29 @@ def _react_all_saved_accounts(serial, targets, take_screenshots=False):
                 if stop_requested():
                     results.append("stopped")
                     return results
-                if link_no > 1:
-                    # first link is already open (it gated the account check)
-                    # Set the url BEFORE opening it. _process_target sets it
-                    # too, but that runs AFTER the open, so the open used to
-                    # run with the previous link still current - which made
-                    # _is_reel_context() answer for the wrong link at exactly
-                    # the moment a reel was being opened.
+                if LINK_HEALTH.is_dead(tgt["url"]):
+                    results.append(f"link{link_no}-dead")
+                    _tally(results, link_no, tgt["url"], "failed")
+                    if link_no not in dead_noted:
+                        dead_noted.add(link_no)
+                        print(f"    [{serial}] link {link_no} is written off - "
+                              f"skipping it for every remaining account")
+                    continue
+                if link_no in gate_failed and gate_link_no:
+                    # Already tried twice as this account's gate, and another
+                    # link has since opened: it is the link, not the account.
+                    results.append(f"link{link_no}-open-failed")
+                    _tally(results, link_no, tgt["url"], "failed")
+                    print(f"    [{serial}] link {link_no}: would not open for this "
+                          f"account (tried as its first link) - skipping")
+                    continue
+                if link_no != gate_link_no:
+                    # the gate left ONE link on screen (0 = none opened); every
+                    # other link still has to be opened here. Set the url
+                    # BEFORE opening it: _is_reel_context() reads it.
                     set_current_post_url(tgt["url"])
                     opened = False
-                    for _ in range(5):
+                    for round_no in range(LINK_OPEN_TRIES):
                         if stop_requested():
                             results.append("stopped")
                             return results
@@ -5985,14 +6493,33 @@ def _react_all_saved_accounts(serial, targets, take_screenshots=False):
                                 break
                         except Exception:
                             pass
-                        print(f"    [{serial}] link {link_no}: open failed, retrying...")
-                        if not abort_sleep(3):
-                            results.append("stopped")
-                            return results
-                    if not opened:
+                        if round_no + 1 < LINK_OPEN_TRIES:
+                            print(f"    [{serial}] link {link_no}: open failed, retrying...")
+                            if not abort_sleep(3):
+                                results.append("stopped")
+                                return results
+                    if opened:
+                        LINK_HEALTH.opened(tgt["url"])
+                        if not account_opened:
+                            account_opened = True
+                            for failed_no, failed_url in unproven:
+                                _strike_link(serial, account_num, failed_no, failed_url)
+                            unproven = []
+                    else:
                         results.append(f"link{link_no}-open-failed")
                         _tally(results, link_no, tgt["url"], "failed")
                         print(f"    [{serial}] link {link_no}: could not open - skipping")
+                        if account_opened:
+                            _strike_link(serial, account_num, link_no, tgt["url"])
+                        else:
+                            unproven.append((link_no, tgt["url"]))
+                        # A logged-out or checkpointed account fails EVERY link
+                        # the same way - ask once and move on to the next one.
+                        if wait_for_account_block(d, timeout=0):
+                            print(f"    [{serial}] account {account_num} is on a "
+                                  f"login/checkpoint screen - skipping its "
+                                  f"remaining links")
+                            break
                         continue
                 outcome = _process_target(serial, d, tgt, account_num, link_no,
                                           n_links, take_screenshots, results)

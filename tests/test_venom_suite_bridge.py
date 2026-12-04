@@ -255,7 +255,7 @@ class SuiteBridgeTests(unittest.TestCase):
         report = json.loads(line[len("ENTRY_PROBE "):])
         self.assertEqual(report["direct"], assigned)
         self.assertEqual(report["gui"], assigned)
-        self.assertEqual(report["version"], "1.1.12")
+        self.assertEqual(report["version"], "1.1.13")
         self.assertEqual(Path(report["core_file"]).resolve(), (VENOM / "core.py").resolve())
         self.assertTrue(report["authenticated"])
         self.assertEqual(report["adb"], "/suite/shared-adb")

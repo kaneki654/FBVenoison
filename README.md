@@ -4,8 +4,8 @@ FBPoison and the bundled FBVenom run in separate processes, each restricted to
 its assigned devices. FBPoison handles reactions; FBVenom includes Comments,
 Comment to Comment workspaces, and its own AI settings. The hub uses the current
 bundled Python sources, imported unchanged from
-[`kaneki654/FBVenom`](https://github.com/kaneki654/FBVenom) (version 1.1.12,
-commit `afbfabf0e29ac6d267a3c6e914689a02ac2cc73e`).
+[`kaneki654/FBVenom`](https://github.com/kaneki654/FBVenom) (version 1.1.13,
+commit `3322bca6e1cf8ecab988dbb743f605a80afa6960`).
 The imported app includes the current Venom interface, LAN/server backup, USB
 internet, phone-box fixes, diagnostics, and its updater. Explicit executable overrides take priority; packaged
 launches otherwise prefer apps shipped beside the hub over legacy home folders.
@@ -83,6 +83,42 @@ For a mistaken capture, keep only the intended physical box powered on, select
 it, and use **Re-align this box**. The hub backs up the configuration before
 replacing that physical group's membership with the current scan (1–20
 phones). Ordinary rescans do not discard disconnected members.
+
+## Reacting and commenting: what changed (December 2026)
+
+Measured on the fleet's own FBPoison debug folder (1,749 files, Aug–Nov 2026)
+and on a box of eight Redmi 9 phones.
+
+**FBPoison (reactions)**
+
+- **The comment box is never taken for the Like button.** 552 react failures
+  were `no-tray`. On 119 of them, the quick-emoji strip Facebook Lite shows over
+  the comment box (8 equal cells, ❤️🙌🔥👏😢😍😮😂) had been taken for the post's
+  Like row. Its first cell, the red heart, was long-pressed as "Like", which
+  *types* a heart, so the retry left "❤️❤️" in the comment box. A Like row now has
+  at most 4 controls, and nothing level with or below the comment box (or the
+  strip above it) counts. Remembered Like spots there are refused, and a stray
+  draft is cleared before reacting.
+- **The reaction box check ignores other apps.** Launcher icons passed it on 39
+  non-Facebook screens, and the next tap opened an app. Only Facebook Lite's own
+  pictures above the comment box count now.
+- **The long-press stays at most 2 seconds.** It used to grow by 0.2 s after each
+  miss and get saved, reaching 3.9 s; 33 of 71 learned entries were above 1.5 s.
+- **One bad link can't stop a phone.** A first link that wouldn't open used to
+  end the phone ("could not reach the post after 6 tries"), with zero reactions.
+  Now the next link is tried, links pasted together are split, a link that never
+  opens is written off for the run after failing on 2 phones (or 3 times on one
+  phone), and each link gets 2 rounds per account instead of 5.
+- **Phones aren't swiped by mistake.** The screen-lock check counted words that
+  also appear on an unlocked phone, so it could swipe up through the open post
+  before every open and reaction. It now checks the actual values, as FBVenom does.
+- **Any phone box:** sizes are judged by screen density (1080-px phones), MIUI's
+  hidden "Don't cover the earphone area" screen and its "Use USB for" pop-up are
+  closed, and a phone whose USB link hangs is reconnected.
+
+**FBVenom (comments)** is bundled at 1.1.13, with glued-link splitting, the
+dead-link breaker, MIUI's hidden screen, and comments verified with the keyboard
+still up.
 
 ## Fusion interface
 
@@ -184,10 +220,10 @@ the same options. Existing private settings in the output directory are kept;
 only empty example configurations are copied for a fresh installation.
 
 A managed FBVenom build emits `FBVenom.suite-bridge.json` beside its EXE; keep
-this matching file with the binary. The standalone upstream 1.1.12 EXE does
+this matching file with the binary. The standalone upstream 1.1.13 EXE does
 not include that bridge, so rebuild before using it through a frozen hub.
 
-All 57 imported files are recorded by SHA-256 in `docs/FBVenom-import.json`.
+All 58 imported files are recorded by SHA-256 in `docs/FBVenom-import.json`.
 Upstream source, tests, spec and updater stay byte-for-byte unchanged. The hub's
 `venom_bridge.py` and `integration/venom_runtime_hook.py` apply device routing,
 shared ADB and the existing hub unlock at launch. USB internet discovery is also

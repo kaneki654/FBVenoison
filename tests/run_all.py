@@ -34,6 +34,7 @@ TESTS = [
     ("imported FBVenom suite bridge", "test_venom_suite_bridge.py"),
     ("verified suite updater", "test_updater.py"),
     ("Facebook share-video URL normalization", "test_url_normalization.py"),
+    ("FBPoison reaction box, comment box and links", "test_poison_react_guard.py"),
     ("box splitting on realistic fleets", "test_boxes_diverse.py"),
     ("durable phonebox groups", "test_phonebox_groups.py"),
     ("each app confined to its box", "test_split_isolation.py"),

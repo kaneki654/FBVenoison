@@ -2165,6 +2165,25 @@ class ReactionGUI(QMainWindow):
         self.update_briefing()
         return row
 
+    def insert_link_row_after(self, anchor, url="", reaction="like", comment=""):
+        """A filled link row right below `anchor` (used to split pasted links)."""
+        row = LinkRow(len(self.link_rows) + 1,
+                      on_remove=self.remove_link_row,
+                      on_change=self.update_briefing)
+        self.link_rows.insert(self.link_rows.index(anchor) + 1, row)
+        self.links_layout.insertWidget(self.links_layout.indexOf(anchor) + 1, row)
+        do_react, do_comment = parse_action_mode(self.action_seg.value())
+        row.set_columns(do_react, do_comment)
+        row._in = 1.0
+        row.url.setText(url)
+        row.comment.setText(comment)
+        row.reaction.setCurrentIndex(max(0, row.reaction.findData(reaction or "like")))
+        for i, r in enumerate(self.link_rows, start=1):
+            r.set_index(i)
+        self._relayout_for_links()
+        self.update_briefing()
+        return row
+
     def remove_link_row(self, row):
         if len(self.link_rows) <= 1:
             self.send_cmd({"action": "toast", "text": "At least one link is required"})
@@ -2263,15 +2282,31 @@ class ReactionGUI(QMainWindow):
         if not targets:
             self.send_cmd({"action": "toast", "text": "Enter at least one post URL"})
             return
-        # normalise back into the rows so the user sees what will be used
-        by_url = {}
-        for row in self.link_rows:
+        # normalise back into the rows so the user sees what will be used. A
+        # box holding several links - pasted together, even glued with nothing
+        # between them - becomes one row per link, each keeping its reaction
+        # and example. Run as one link it opened the news feed, and every
+        # phone reopened it for every account.
+        split_notes = []
+        for row in list(self.link_rows):
             raw = row.url.text().strip()
-            if raw:
-                fixed = normalize_url(raw)
-                if fixed:
-                    row.url.setText(fixed)
-                    by_url[fixed] = True
+            if not raw:
+                continue
+            links = fbcore.split_links(raw)
+            if not links:
+                continue
+            row.url.setText(links[0])
+            anchor = row
+            for extra in links[1:]:
+                anchor = self.insert_link_row_after(
+                    anchor, extra, row.reaction.currentData(), row.comment.text())
+            if len(links) > 1:
+                split_notes.append(f"link {self.link_rows.index(row) + 1} held {len(links)}")
+        if split_notes:
+            self.send_cmd({"action": "toast",
+                           "text": "Pasted-together links split ("
+                                   + ", ".join(split_notes)
+                                   + ") - each has its own row now."})
         targets = self.link_targets()
         if do_react and any(t["reaction"] not in REACTIONS for t in targets):
             self.send_cmd({"action": "toast", "text": "Select a valid reaction"})
@@ -2344,6 +2379,9 @@ class ReactionGUI(QMainWindow):
             # fan out. This keeps FBPoison aligned with FBVenom: every phone
             # receives the same canonical target, while an unresolved /share/v/
             # link remains available as the safe opener fallback.
+            # A fresh slate for the dead-link breaker: a link written off in
+            # the last run gets its chance again in this one.
+            fbcore.begin_run()
             targets = fbcore.normalize_targets_for_phones(targets)
             if not targets:
                 self.send_cmd({"action": "msg",
