@@ -303,7 +303,9 @@ class SuiteBridgeTests(unittest.TestCase):
                 bridge.write_build_metadata(executable)
             self.assertFalse(marker.exists())
             executable.write_bytes(b"MZ-completed-test-build")
-            self.assertEqual(bridge.write_build_metadata(executable), marker)
+            # Same file, whatever 8.3 spelling Windows gave the temp folder.
+            self.assertEqual(Path(os.path.realpath(bridge.write_build_metadata(executable))),
+                             Path(os.path.realpath(marker)))
             self.assertEqual(json.loads(marker.read_text()), {
                 "app": "FBVenom", "protocol": 1,
                 "sha256": hashlib.sha256(executable.read_bytes()).hexdigest()})
