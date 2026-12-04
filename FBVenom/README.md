@@ -117,9 +117,12 @@ personal `venom_ai.json` with a public copy of the EXE.
 
 ## App updates
 
-Open **Updates** and click **Check for update**. The default address is
-`https://github.com/kaneki654/FBVenom/releases/latest/download/manifest.json`.
-It serves a published GitHub Release, so pushing source or an executable to
+Open **Updates** and click **Check for update**. Every PC checks
+`https://github.com/kaneki654/FBVenom/releases/latest/download/manifest.json`,
+which always points at the newest published release, so it never needs typing
+or changing. Since 1.1.14 it isn't shown in any settings, and an address saved
+by an older build no longer overrides it (`FBVENOM_UPDATE_URL` overrides it for
+testing only). It serves a published GitHub Release, so pushing source or an executable to
 `main` alone does not create an update. Each manifest points to that release's
 version-specific executable and its SHA-256 checksum. Temporary HTTP server
 errors are retried up to three times; a missing release is reported as HTTP 404.

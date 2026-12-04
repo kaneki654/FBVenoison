@@ -106,7 +106,7 @@ class UpdaterDialogTests(unittest.TestCase):
     def test_available_update_is_shown_and_install_is_enabled(self):
         self.dialog.check()
         self._wait(lambda: not self.dialog._busy)
-        self.check.assert_called_once_with("https://updates.example/manifest.json")
+        self.check.assert_called_once_with(gui.updater.update_address())
         self.assertEqual(self.dialog._manifest, MANIFEST)
         self.assertIn(MANIFEST["version"], self.dialog.status.text())
         self.assertIn(MANIFEST["notes"], self.dialog.status.text())
@@ -129,7 +129,6 @@ class UpdaterDialogTests(unittest.TestCase):
         self._wait(lambda: not self.dialog._busy)
         self.assertIn("manifest is invalid", self.dialog.status.text())
         self.assertTrue(self.dialog.check_btn.isEnabled())
-        self.assertTrue(self.dialog.url.isEnabled())
         self.assertFalse(self.dialog.install_btn.isEnabled())
         self.install.assert_not_called()
         self.check.side_effect = RuntimeError("private transport details")
@@ -137,9 +136,11 @@ class UpdaterDialogTests(unittest.TestCase):
         self._wait(lambda: not self.dialog._busy)
         self.assertNotIn("private transport", self.dialog.status.text())
 
-    def test_check_captures_address_on_gui_thread_and_discards_a_changed_draft(self):
+    def test_check_uses_the_latest_link_off_the_gui_thread_and_shows_no_address(self):
+        from PyQt6.QtWidgets import QLineEdit
+        # No address box anywhere in the dialog: nothing to type, nothing stale.
+        self.assertEqual(self.dialog.findChildren(QLineEdit), [])
         entered, release = self._gate()
-        original_url = self.dialog.url.text()
         observed = []
         def check(url):
             observed.append((threading.get_ident(), url))
@@ -149,15 +150,12 @@ class UpdaterDialogTests(unittest.TestCase):
         self.check.side_effect = check
         self.dialog.check()
         self.assertTrue(entered.wait(1))
-        self.assertFalse(self.dialog.url.isEnabled())
+        self.assertFalse(self.dialog.check_btn.isEnabled())
         self.assertNotEqual(observed[0][0], threading.get_ident())
-        self.dialog.url.setText("https://another.example/manifest.json")
         release.set()
         self._wait(lambda: not self.dialog._busy)
-        self.assertEqual(observed[0][1], original_url)
-        self.assertIsNone(self.dialog._manifest)
-        self.assertFalse(self.dialog.install_btn.isEnabled())
-        self.assertIn("changed", self.dialog.status.text())
+        self.assertEqual(observed[0][1], gui.updater.update_address())
+        self.assertTrue(self.dialog.install_btn.isEnabled())
 
     def test_download_progress_updates_widgets_only_when_gui_drains(self):
         entered, release = self._gate()

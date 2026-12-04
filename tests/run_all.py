@@ -33,6 +33,7 @@ TESTS = [
     ("managed FBVenom executable isolation", "test_managed_venom.py"),
     ("imported FBVenom suite bridge", "test_venom_suite_bridge.py"),
     ("verified suite updater", "test_updater.py"),
+    ("published suite package and manifest.json", "test_publish_suite.py"),
     ("Facebook share-video URL normalization", "test_url_normalization.py"),
     ("FBPoison reaction box, comment box and links", "test_poison_react_guard.py"),
     ("box splitting on realistic fleets", "test_boxes_diverse.py"),

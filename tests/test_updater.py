@@ -104,15 +104,15 @@ class VerificationTests(unittest.TestCase):
                         updater.download_release(manifest(), directory)
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def test_settings_persist_without_touching_device_config(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"FBVENOISON_UPDATE_DIR": directory}, clear=False):
-            with patch.dict(os.environ, {"FBVENOISON_UPDATE_URL": ""}, clear=False):
-                updater.save_settings("https://example.test/feed.json")
-                self.assertEqual(updater.load_settings()["manifest_url"], "https://example.test/feed.json")
-                self.assertFalse((Path(directory) / "boxes.json").exists())
-                with self.assertRaises(ValueError):
-                    updater.save_settings("http://example.test/feed.json")
-                self.assertEqual(updater.load_settings()["manifest_url"], "https://example.test/feed.json")
+    def test_every_install_checks_the_latest_release_and_old_saved_addresses_are_ignored(self):
+        self.assertEqual(updater.DEFAULT_MANIFEST_URL,
+                         "https://github.com/kaneki654/FBVenoison/releases/latest/download/manifest.json")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"FBVENOISON_UPDATE_DIR": directory, "FBVENOISON_UPDATE_URL": ""}, clear=False):
+            (Path(directory) / "update_config.json").write_text('{"manifest_url": "https://old.example/feed.json"}')
+            self.assertEqual(updater.update_address(), updater.DEFAULT_MANIFEST_URL)
+            self.assertEqual(updater.load_settings()["manifest_url"], updater.DEFAULT_MANIFEST_URL)
+        with patch.dict(os.environ, {"FBVENOISON_UPDATE_URL": "https://staging.example/feed.json"}, clear=False):
+            self.assertEqual(updater.update_address(), "https://staging.example/feed.json")
 
 
 class DialogTests(unittest.TestCase):
@@ -131,12 +131,14 @@ class DialogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"FBVENOISON_UPDATE_DIR": directory, "FBVENOISON_UPDATE_URL": ""}, clear=False):
             parent = QWidget()
             dialog = updater.open_updater(parent)
-            dialog.url_edit.setText("https://example.test/feed.json")
+            from PyQt6.QtWidgets import QLineEdit
+            self.assertEqual(dialog.findChildren(QLineEdit), [])   # no address box
             beats = []
             timer = QTimer()
             timer.timeout.connect(lambda: beats.append(True))
             timer.start(10)
             def delayed_check(url):
+                self.assertEqual(url, updater.DEFAULT_MANIFEST_URL)
                 time.sleep(0.12)
                 return updater.validate_manifest(manifest())
             with patch.object(updater, "check_release", side_effect=delayed_check):
@@ -161,7 +163,6 @@ class DialogTests(unittest.TestCase):
     def test_worker_error_is_visible_and_retry_enabled(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"FBVENOISON_UPDATE_DIR": directory, "FBVENOISON_UPDATE_URL": ""}, clear=False):
             dialog = updater.UpdateDialog()
-            dialog.url_edit.setText("https://example.test/feed.json")
             with patch.object(updater, "check_release", side_effect=OSError("Network unavailable")):
                 dialog.check()
                 self.wait_for_worker(dialog)

@@ -1,8 +1,8 @@
 {
   "source": "https://github.com/kaneki654/FBVenom.git",
-  "source_commit": "3322bca6e1cf8ecab988dbb743f605a80afa6960",
-  "version": "1.1.13",
-  "backup": "/home/kaneki/FBVenoison/FBVenoison/.backups/FBVenom-before-1.1.13-20261204-130356",
+  "source_commit": "03af108e5e4a01e1d087706d51e916461e580b43",
+  "version": "1.1.14",
+  "backup": "/home/kaneki/FBVenoison/FBVenoison/.backups/FBVenom-before-1.1.14-20261204-143824",
   "upstream_code_modified": false,
   "integration": "External venom_bridge.py and runtime hook; upstream files remain byte-identical.",
   "preserved_local_state": [
@@ -34,7 +34,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "c5e2c0d3f7aa6bec13484195104c1b3f8f64f74bf7c6a101a2937195f588e1ed",
+      "sha256": "03092b8d570849d9619ef7a805c3c23aeec1fae642cd2f62b67bcdc9f6b9b90e",
       "optional_runtime_artifact": false
     },
     {
@@ -69,22 +69,22 @@
     },
     {
       "path": "dist/FBVenom.build.json",
-      "sha256": "1920e1269fdac0bfe6dab3a1784e4083c8052f3fa7b2a77af67b46b1c400d861",
+      "sha256": "af7d2bfe6d884df1136bcd2c4537aa404d2ee111b248841c5e0f6cf81f85f453",
       "optional_runtime_artifact": true
     },
     {
       "path": "dist/FBVenom.exe",
-      "sha256": "e950aca7fb59059d96bb0a9142209cb8618f6db26e3153655c103f70db7cc65c",
+      "sha256": "270fb91369bb7fdf990ef1352ed88af3fd899c1e7a7e74a3fd3bdfe2824f950f",
       "optional_runtime_artifact": true
     },
     {
       "path": "dist/FBVenom.sha256",
-      "sha256": "f251b52d43181290a1d35329893d5100b7d50dbf3df30650218bb4439a4e2ebc",
+      "sha256": "c9c3b3fdbc51680a1037d841c15f9357de35f9cf490ead472056f2cebca4103b",
       "optional_runtime_artifact": true
     },
     {
       "path": "dist/manifest.json",
-      "sha256": "fa4c04b769f049c7949af6fcbe50eaa9ceef013545529a516e922bab8c154990",
+      "sha256": "7d360f57b2bc4da6f78aaef825b474d78b4f6c2c222cfb3483f3ede116c59503",
       "optional_runtime_artifact": true
     },
     {
@@ -94,7 +94,7 @@
     },
     {
       "path": "gui.py",
-      "sha256": "498b9c31451a2d69efb86ce09011a3798113fdb49286065c8e25a15fdd119b05",
+      "sha256": "62f7a0b4968561e4d9452a1170c03f4c16675ad64cc30d606c543b0f56d09069",
       "optional_runtime_artifact": false
     },
     {
@@ -179,7 +179,7 @@
     },
     {
       "path": "test_gui_updater.py",
-      "sha256": "7309b25681b22471e03b4bd3c0f051e6fc7da54467306a362e01cd3c443b798c",
+      "sha256": "e69891ada2746e0f1912c82e0da323fe447a7812e6f308f3be5110b20b6ddfb5",
       "optional_runtime_artifact": false
     },
     {
@@ -229,7 +229,7 @@
     },
     {
       "path": "test_updater.py",
-      "sha256": "ca0916e370c5002a2d04b16abbd643cb9740a4e0465ff683b530626db9ba10b2",
+      "sha256": "22438f51c0cd3b2a1bb21ee8352cdc35ce0881da2030c862b83f11e09cacdbd4",
       "optional_runtime_artifact": false
     },
     {
@@ -274,7 +274,7 @@
     },
     {
       "path": "updater.py",
-      "sha256": "c10245c120f333195d3789cb5a1da7afaee4fcb913854a95f8c2445d8b7c3ab1",
+      "sha256": "bce3b9424a8a5511e3a2bed5cc45ae894ff0561a64f35070a973d2d94186df60",
       "optional_runtime_artifact": false
     },
     {
@@ -294,7 +294,7 @@
     },
     {
       "path": "version.py",
-      "sha256": "0b510fa371c51f0dc89c3a0c478f2a91fc6e620ce5fa4035e01e004f192b2be6",
+      "sha256": "24f980bc1314ed065423c7053ea1d5c1ddb8c2e4b91356bf77b2db33343c8579",
       "optional_runtime_artifact": false
     },
     {

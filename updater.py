@@ -1,8 +1,11 @@
 """Verified, asynchronous release downloads for the whole FBVenoison suite.
 
-A release service is deliberately not assumed. Configure an HTTPS manifest URL
-in the dialog or set FBVENOISON_UPDATE_URL. The manifest is a JSON object with
-version, url, sha256, and optional notes. Packages are staged, never executed
+Every installation checks DEFAULT_MANIFEST_URL, GitHub's
+releases/latest/download/manifest.json for kaneki654/FBVenoison, which always
+points at the newest published release - so the address never needs typing or
+changing, and it is not shown in any settings. FBVENOISON_UPDATE_URL overrides
+it for testing only. The manifest is a JSON object with version, url, sha256,
+and optional notes. Packages are staged, never executed
 or extracted into a running application. Back up local configuration and stop
 the child apps before replacing an installation with the downloaded release.
 """
@@ -24,6 +27,8 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
 
 from version import VERSION
 
+GITHUB_REPO = "kaneki654/FBVenoison"
+DEFAULT_MANIFEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest/download/manifest.json"
 HTTP_TIMEOUT = 30
 MANIFEST_LIMIT = 1024 * 1024
 PACKAGE_LIMIT = 2 * 1024 * 1024 * 1024
@@ -131,35 +136,17 @@ def settings_directory():
     return Path(boxes.CONFIG_PATH).resolve().parent
 
 
+def update_address():
+    """The address every installation checks: the newest published release.
+
+    An address saved in update_config.json by an older build is ignored - with
+    no field left to correct it, a stale one would strand the PC on an old feed.
+    """
+    return os.environ.get("FBVENOISON_UPDATE_URL", "").strip() or DEFAULT_MANIFEST_URL
+
+
 def load_settings():
-    try:
-        saved = json.loads((settings_directory() / "update_config.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    url = os.environ.get("FBVENOISON_UPDATE_URL", "").strip()
-    if not url and isinstance(saved, dict):
-        value = saved.get("manifest_url", "")
-        url = value if isinstance(value, str) else ""
-    return {"manifest_url": url}
-
-
-def save_settings(url):
-    url = https_url(url) if url.strip() else ""
-    directory = settings_directory()
-    directory.mkdir(parents=True, exist_ok=True)
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
-                                         prefix=".update-settings-", delete=False) as handle:
-            temp = handle.name
-            json.dump({"manifest_url": url}, handle, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, directory / "update_config.json")
-        temp = None
-    finally:
-        if temp is not None:
-            Path(temp).unlink(missing_ok=True)
+    return {"manifest_url": update_address()}
 
 
 def download_release(manifest, directory=None, progress=lambda percent: None):
@@ -254,15 +241,12 @@ class UpdateDialog(QDialog):
         heading.setStyleSheet("font-size:24px;font-weight:700;")
         layout.addWidget(heading)
         layout.addWidget(QLabel("Installed launcher  " + VERSION + "   ·   Suite release packages"))
-        hint = QLabel("Connect your release feed, check for a newer build, and download a verified package.")
+        hint = QLabel("Check for a newer build and download a verified package. "
+                      "Updates always come from the newest published FBVenoison release.")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        layout.addWidget(QLabel("HTTPS manifest URL"))
-        self.url_edit = QLineEdit(load_settings()["manifest_url"])
-        self.url_edit.setPlaceholderText("Enter your publisher's HTTPS manifest URL")
-        layout.addWidget(self.url_edit)
         buttons = QHBoxLayout()
-        self.check_btn = QPushButton("Save & check")
+        self.check_btn = QPushButton("Check for updates")
         self.check_btn.clicked.connect(self.check)
         buttons.addWidget(self.check_btn)
         self.download_btn = QPushButton("Download release")
@@ -270,7 +254,7 @@ class UpdateDialog(QDialog):
         self.download_btn.clicked.connect(self.download)
         buttons.addWidget(self.download_btn)
         layout.addLayout(buttons)
-        self.status = QLabel("No update feed configured." if not self.url_edit.text() else "Ready to check for updates.")
+        self.status = QLabel("Ready to check for updates.")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
@@ -300,7 +284,6 @@ class UpdateDialog(QDialog):
         layout.addWidget(instructions)
 
     def _busy(self, active):
-        self.url_edit.setEnabled(not active)
         self.check_btn.setEnabled(not active)
         self.download_btn.setEnabled(not active and self.manifest is not None)
         self.close_btn.setEnabled(not active)
@@ -332,18 +315,16 @@ class UpdateDialog(QDialog):
     def check(self):
         if self.worker is not None and self.worker.isRunning():
             return
-        url = self.url_edit.text().strip()
         self.manifest = None
         self.download_btn.setEnabled(False)
         self.notes.clear()
         self.progress_bar.hide()
         try:
-            url = https_url(url)
-            save_settings(url)
+            url = https_url(update_address())
         except Exception as exc:
             self._error(str(exc))
             return
-        self.status.setText("Checking your release feed…")
+        self.status.setText("Checking for updates…")
         self._start(lambda progress: check_release(url), self._checked)
 
     def _checked(self, manifest):
@@ -352,7 +333,7 @@ class UpdateDialog(QDialog):
             self.status.setText("Release " + manifest["version"] + " is available. SHA-256 will be verified before saving.")
             self.notes.setPlainText(manifest["notes"] or "No release notes supplied.")
         else:
-            self.status.setText("You are up to date with this release feed (" + VERSION + ").")
+            self.status.setText("You are up to date (" + VERSION + ").")
 
     def download(self):
         if self.manifest is None or (self.worker is not None and self.worker.isRunning()):

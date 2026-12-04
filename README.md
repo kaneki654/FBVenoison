@@ -4,8 +4,8 @@ FBPoison and the bundled FBVenom run in separate processes, each restricted to
 its assigned devices. FBPoison handles reactions; FBVenom includes Comments,
 Comment to Comment workspaces, and its own AI settings. The hub uses the current
 bundled Python sources, imported unchanged from
-[`kaneki654/FBVenom`](https://github.com/kaneki654/FBVenom) (version 1.1.13,
-commit `3322bca6e1cf8ecab988dbb743f605a80afa6960`).
+[`kaneki654/FBVenom`](https://github.com/kaneki654/FBVenom) (version 1.1.14,
+commit `03af108e5e4a01e1d087706d51e916461e580b43`).
 The imported app includes the current Venom interface, LAN/server backup, USB
 internet, phone-box fixes, diagnostics, and its updater. Explicit executable overrides take priority; packaged
 launches otherwise prefer apps shipped beside the hub over legacy home folders.
@@ -134,29 +134,36 @@ Generated image sources and prompts are recorded in
 
 ## Suite updater
 
-Open **Updates**, enter your publisher's HTTPS manifest URL, then select
-**Save & check**. No publisher feed is configured by default. The feed returns:
+Open **Updates** and click **Check for updates**. Every installation checks
+`https://github.com/kaneki654/FBVenoison/releases/latest/download/manifest.json`,
+which always points at the newest published release, so there's no address to
+type or change, and it isn't shown in any settings. An address saved by an
+older build is ignored. `FBVENOISON_UPDATE_URL` overrides it for testing only,
+and `FBVENOISON_UPDATE_DIR` changes where packages are staged.
+
+The manifest names the release package and its SHA-256:
 
 ```json
 {
-  "version": "3.1.0",
-  "url": "https://your-release-host.example/FBVenoison-3.1.0.zip",
-  "sha256": "<64 hexadecimal characters from the release package>",
-  "notes": "Describe what changed."
+  "version": "3.0.1",
+  "url": "https://github.com/kaneki654/FBVenoison/releases/download/v3.0.1/FBVenoison-3.0.1.zip",
+  "sha256": "<64 hexadecimal characters>",
+  "notes": "What changed."
 }
 ```
 
-Checks and downloads run in the background. **Download release** stages only a
-SHA-256-verified archive or installer in `updates/` beside `boxes.json`;
-partial or corrupt downloads are discarded. **Open download folder** opens the
-staged package's location. Stop both apps, preserve your local settings, install
-the downloaded release, and restart. The updater stages a release for manual
-installation; it does not replace or execute files in a running suite.
+**Download release** stages only a SHA-256-verified package in `updates/` beside
+`boxes.json`; partial or corrupt downloads are discarded. Stop both apps, keep
+your local settings, install the package and restart. The updater never
+replaces or runs files in a running suite. FBVenom checks its own
+`releases/latest` manifest the same way, also with no address in its settings.
 
-The feed URL persists in `update_config.json`. See
-[`update_config.example.json`](update_config.example.json).
-`FBVENOISON_UPDATE_URL` sets the initial feed; `FBVENOISON_UPDATE_DIR` changes
-the updater's settings/download location.
+**Publishing a release:** bump `VERSION` in `version.py`, push to `main`, then
+run the **Windows suite build** workflow with **publish** ticked (and optional
+notes). After the build and every test pass, it zips the suite with
+`tools_publish_suite.py` (private files such as `boxes.json`, keys and accounts
+are never packaged), writes `manifest.json`, and publishes both as the newest
+GitHub Release, which every installation then sees.
 
 ## Rebuild and register on Windows
 
@@ -220,7 +227,7 @@ the same options. Existing private settings in the output directory are kept;
 only empty example configurations are copied for a fresh installation.
 
 A managed FBVenom build emits `FBVenom.suite-bridge.json` beside its EXE; keep
-this matching file with the binary. The standalone upstream 1.1.13 EXE does
+this matching file with the binary. The standalone upstream 1.1.14 EXE does
 not include that bridge, so rebuild before using it through a frozen hub.
 
 All 58 imported files are recorded by SHA-256 in `docs/FBVenom-import.json`.

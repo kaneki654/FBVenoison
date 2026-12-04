@@ -105,10 +105,20 @@ class DefaultChannelTests(_Sandbox):
                 self.assertIn("/releases/latest/download/", url)
                 self.assertEqual(updater._check_location(url, "x"), "https")
 
-    def test_a_saved_address_still_wins(self):
+    def test_an_old_saved_address_never_overrides_the_latest_link(self):
+        # No settings screen shows the address any more, so one saved by an
+        # older build could never be corrected: the latest link always wins.
         updater.save_settings({"manifest_url": "https://elsewhere/m.json"})
         self.assertEqual(updater.load_settings()["manifest_url"],
-                         "https://elsewhere/m.json")
+                         updater.DEFAULT_MANIFEST_URL)
+        self.assertEqual(updater.update_address(), updater.DEFAULT_MANIFEST_URL)
+
+    def test_a_test_address_can_only_come_from_the_environment(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"FBVENOM_UPDATE_URL": "https://staging.example/m.json"}):
+            self.assertEqual(updater.update_address(), "https://staging.example/m.json")
+            self.assertEqual(updater.load_settings()["manifest_url"],
+                             "https://staging.example/m.json")
 
 
 class LocationTests(unittest.TestCase):

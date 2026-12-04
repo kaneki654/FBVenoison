@@ -2412,10 +2412,8 @@ class UpdateDialog(QDialog):
         self.installed = QLabel(f"Installed version  {updater.APP_VERSION}")
         self.installed.setStyleSheet(f"color:{C_TEXT};font-size:13px;background:transparent")
         lo.addWidget(self.installed)
-        lo.addWidget(self._label("UPDATE ADDRESS"))
-        self.url = QLineEdit(updater.load_settings().get("manifest_url", ""))
-        self.url.setAccessibleName("Update address")
-        lo.addWidget(self.url)
+        # No address box: every PC checks the newest published release
+        # (updater.update_address()), which never needs typing or changing.
         self.status = QLabel("Check whether a newer build has been published.")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -2452,7 +2450,6 @@ class UpdateDialog(QDialog):
         self._restart_timer = QTimer(self)
         self._restart_timer.setSingleShot(True)
         self._restart_timer.timeout.connect(self._quit_after_install)
-        self.url.textChanged.connect(self._address_changed)
         self.finished.connect(self._on_finished)
 
     def _label(self, text):
@@ -2513,17 +2510,9 @@ class UpdateDialog(QDialog):
 
     def _set_enabled(self, enabled):
         enabled = enabled and not self._closed and not self._restart_pending
-        self.url.setEnabled(enabled)
         self.check_btn.setEnabled(enabled)
         self.install_btn.setEnabled(enabled and self._manifest is not None)
         self.back_btn.setEnabled(enabled and updater.can_downgrade())
-
-    def _address_changed(self, *_):
-        self._revision += 1
-        self._manifest = None
-        self.install_btn.setEnabled(False)
-        if not self._busy and not self._closed:
-            self.status.setText("Update address changed. Check for an update again.")
 
     @staticmethod
     def _error_text(error):
@@ -2626,7 +2615,7 @@ class UpdateDialog(QDialog):
     def check(self):
         if self._busy or self._closed or self._restart_pending:
             return
-        url = self.url.text().strip()
+        url = updater.update_address()
         check = updater.check
         self.status.setText("Checking…")
         self._manifest = None

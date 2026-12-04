@@ -169,7 +169,6 @@ if (-not $RegisterOnly) {
             }
         }
     }
-    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'update_config.example.json') -Destination $OutputDirectory -Force
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'FBPoison/poison_private.example.json') -Destination (Join-Path $OutputDirectory 'FBPoison') -Force
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'FBVenom/venom_ai.example.json') -Destination (Join-Path $OutputDirectory 'FBVenom') -Force
 }

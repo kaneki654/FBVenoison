@@ -102,7 +102,7 @@ class RebuildScriptTests(unittest.TestCase):
             shutil.copy2(ROOT / name, destination)
         for folder in ('FBVenom', 'FBPoison'):
             (self.project / folder).mkdir()
-        for name in ('update_config.example.json', 'FBPoison/poison_private.example.json',
+        for name in ('FBPoison/poison_private.example.json',
                      'FBVenom/venom_ai.example.json'):
             (self.project / name).write_text('{}')
         (self.project / 'FBVenom/requirements-build.txt').write_text('# fixture\n')

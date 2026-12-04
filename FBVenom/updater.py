@@ -83,11 +83,20 @@ def is_newer(candidate, current=APP_VERSION):
 _EMPTY = {"manifest_url": "", "last_check": "", "last_installed": ""}
 
 
-def load_settings():
-    """Saved settings, falling back to the permanent release channel.
+def update_address():
+    """The address every PC checks: the newest published release, always.
 
-    A fresh PC therefore has a working update address with nothing typed in.
+    GitHub's releases/latest/download/manifest.json moves to each new release
+    by itself, so it never needs typing in or changing. It is not shown in any
+    settings, and an address saved by an older build no longer overrides it -
+    with no field to fix it, a stale saved address would strand the PC on an
+    old feed for good. FBVENOM_UPDATE_URL overrides it for testing only.
     """
+    return os.environ.get("FBVENOM_UPDATE_URL", "").strip() or DEFAULT_MANIFEST_URL
+
+
+def load_settings():
+    """Saved settings; the update address is always update_address()."""
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -96,8 +105,7 @@ def load_settings():
     if not isinstance(data, dict):
         data = {}
     out = {k: str(data.get(k) or "") for k in _EMPTY}
-    if not out["manifest_url"]:
-        out["manifest_url"] = DEFAULT_MANIFEST_URL
+    out["manifest_url"] = update_address()
     return out
 
 
@@ -310,7 +318,7 @@ def fetch_manifest(url):
 def check(url=None):
     """Look for a newer build. Returns (manifest, available: bool)."""
     settings = load_settings()
-    url = url or settings.get("manifest_url")
+    url = url or update_address()
     manifest = fetch_manifest(url)
     settings["manifest_url"] = url
     settings["last_check"] = datetime.datetime.now(

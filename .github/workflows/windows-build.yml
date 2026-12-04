@@ -1,6 +1,15 @@
 name: Windows suite build
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish this build as the newest release (updates manifest.json for every PC)'
+        type: boolean
+        default: false
+      notes:
+        description: 'Release notes shown in the Release center'
+        type: string
+        default: ''
   push:
     branches: ['codex/windows-*']
 permissions:
@@ -54,3 +63,29 @@ jobs:
             .build-tools/*.log
             .build-tools/work/**/warn-*.txt
           if-no-files-found: ignore
+  # Runs only when "publish" is ticked, and only after the build and every test
+  # above passed. releases/latest/download/manifest.json - the one address the
+  # Release center checks - then points at this release.
+  publish:
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FBVenoison-windows-x64
+          path: release/FBVenoison
+      - name: Package the suite and write manifest.json
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: python3 tools_publish_suite.py release/FBVenoison --out release
+      - name: Publish as the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(python3 -c "import version; print(version.VERSION)")
+          gh release create "v$VERSION" "release/FBVenoison-$VERSION.zip" release/manifest.json \
+            --title "FBVenoison $VERSION" --notes-file release/notes.txt --latest --target "$GITHUB_SHA"
