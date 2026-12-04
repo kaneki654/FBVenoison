@@ -4238,6 +4238,54 @@ def _fb_foreground(d):
     return True                     # nothing to go on - let the detectors rule
 
 
+# Failures where the post itself is fine and the Like button just sits in the
+# wrong place - under the emoji strip or the sticker suggestions over the
+# comment box, or too low for the reaction box to show. Scrolling the post down
+# and trying once more is the answer to all three.
+SCROLL_RETRY_FAILURES = ("react-failed:like-covered", "react-failed:tray-covered",
+                         "react-failed:no-tray")
+SCROLL_RETRY_STEPS = 8       # x0.26 screen: about two screens of post
+
+
+def _scroll_like_into_clear(d, max_steps=SCROLL_RETRY_STEPS):
+    """Scroll the post DOWN until its Like button sits in the clear. Returns it.
+
+    "In the clear" means above any suggestion bar over the comment box (the
+    emoji strip, sticker suggestions) with room above it for the reaction box,
+    which Facebook Lite opens above the Like button. Each step is the small,
+    proven SCROLL_FINE drag, and its finger never goes down on a bar (see
+    TouchMap.floor). Stops at once when the post stops moving (nothing more
+    below), or when the phone is no longer on the post. Posts only - on a reel
+    or a video a vertical swipe means the next one.
+    """
+    width, height = safe_window_size(d)
+    last_sig = None
+    for step in range(max_steps + 1):
+        if stop_requested():
+            return None
+        snap = Snapshot(d)
+        if not on_post_view(snap):
+            return None
+        like = _find_post_like(snap)
+        if like is not None:
+            band = _composer_band_top(snap)
+            floor = (band if band is not None else height) - _scaler(snap)(40)
+            if like[1] <= floor:
+                # Clear of every bar. High on the screen is fine too: there
+                # Facebook Lite opens the reaction box below the button.
+                return like
+        sig = _screen_signature(snap)
+        if step and sig == last_sig:
+            return None                  # the post stopped moving
+        last_sig = sig
+        if step == max_steps:
+            break
+        _safe_scroll(d, SCROLL_FINE[0], SCROLL_FINE[1], step, tm=TouchMap(snap))
+        if not abort_sleep(0.6):
+            return None
+    return None
+
+
 def react(d, reaction):
     if stop_requested():
         return "stopped"
@@ -4367,9 +4415,26 @@ def react(d, reaction):
         # read an undefined `idx` and crashed.) Reels are recognised by shape
         # up front now, so reopening the link is the honest next step.
         return "react-failed:no-action-row"
-    return _react_at_row(d, reaction, like, surface,
-                         refind=lambda: _scroll_to_post_like(d),
-                         used_remembered=used_remembered, hold=hold)
+    result = _react_at_row(d, reaction, like, surface,
+                           refind=lambda: _scroll_to_post_like(d),
+                           used_remembered=used_remembered, hold=hold)
+    if (surface == SURFACE_POST and result in SCROLL_RETRY_FAILURES
+            and not stop_requested()):
+        # Still not reacted, on a post that is otherwise fine: the Like button
+        # is under a suggestion bar or too low for its reaction box. Scroll down
+        # until it sits in the clear, then try once more.
+        print(f"    [react] {result.split(':', 1)[1]} - scrolling down until the "
+              f"reaction box has room, then trying again")
+        clear_composer_popup(d)
+        clear_point = _scroll_like_into_clear(d)
+        if clear_point is None:
+            print("    [react] the Like button never came clear - leaving this "
+                  "link for a fresh open")
+            return result
+        result = _react_at_row(d, reaction, clear_point, surface,
+                               refind=lambda: _scroll_like_into_clear(d),
+                               hold=hold)
+    return result
 
 
 def _react_at_row(d, reaction, like, surface, refind=None,

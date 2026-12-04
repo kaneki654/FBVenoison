@@ -255,6 +255,88 @@ class SuggestionBarTests(unittest.TestCase):
         self.assertEqual(phone.long_clicks, [])
 
 
+class ScrollUntilTheReactionBoxIsClearTests(unittest.TestCase):
+    """If Poison still cannot react, it scrolls the post down until the Like
+    button sits clear of the sticker/emoji bar, then tries once more."""
+
+    class ScrollingPhone(Phone):
+        serial = None
+
+        def __init__(self, screens):
+            super().__init__(screens[0])
+            self.screens, self.swipes = list(screens), []
+
+        def swipe(self, x1, y1, x2, y2, seconds):
+            self.swipes.append((x1, y1, x2, y2))
+            if len(self.screens) > 1:
+                self.screens.pop(0)
+            self.xml = self.screens[0]
+
+    def setUp(self):
+        for target, value in ((P, "on_post_view"), (P, "abort_sleep")):
+            patcher = patch.object(target, value, return_value=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(P, "stop_requested", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_it_scrolls_down_until_the_like_button_is_clear_of_the_stickers(self):
+        hidden_row = [node("view.ViewGroup", (x, 1380, x + 240, 1460)) for x in (0, 240, 480)]
+        bar = STICKERS + [STICKER_CLOSE, TAGLISH_BOX]
+        phone = self.ScrollingPhone([screen(hidden_row + bar), screen(ACTION_ROW + bar)])
+        self.assertEqual(P._scroll_like_into_clear(phone), (120, 1056))
+        self.assertEqual(len(phone.swipes), 1)
+        self.assertLess(phone.swipes[0][1], 1340)      # finger never on a sticker
+
+    def test_it_gives_up_when_the_post_stops_moving(self):
+        bar = STICKERS + [STICKER_CLOSE, TAGLISH_BOX]
+        phone = self.ScrollingPhone([screen(bar)])     # no Like row ever shows
+        self.assertIsNone(P._scroll_like_into_clear(phone))
+        self.assertEqual(len(phone.swipes), 1)
+
+    def test_a_covered_react_scrolls_and_tries_again(self):
+        phone = Phone("<hierarchy/>")
+        calls = []
+
+        def react_at_row(d, reaction, like, surface, refind=None, **kw):
+            calls.append(like)
+            return "react-failed:like-covered" if len(calls) == 1 else "reacted:love"
+
+        patches = [patch.object(P, "_fb_foreground", return_value=True),
+                   patch.object(P, "is_action_blocked", return_value=False),
+                   patch.object(P, "detect_surface", return_value=P.SURFACE_POST),
+                   patch.object(P, "_clear_stray_draft"),
+                   patch.object(P, "clear_composer_popup"),
+                   patch.object(P, "recall_long_press", return_value=1.5),
+                   patch.object(P, "_scroll_to_post_like", return_value=(54, 1394)),
+                   patch.object(P, "_react_at_row", side_effect=react_at_row),
+                   patch.object(P, "_scroll_like_into_clear", return_value=(120, 1056))]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(P.react(phone, "love"), "reacted:love")
+        self.assertEqual(calls, [(54, 1394), (120, 1056)])
+
+    def test_a_reel_is_never_scrolled(self):
+        phone = Phone("<hierarchy/>")
+        patches = [patch.object(P, "_fb_foreground", return_value=True),
+                   patch.object(P, "is_action_blocked", return_value=False),
+                   patch.object(P, "detect_surface", return_value=P.SURFACE_REEL),
+                   patch.object(P, "_clear_stray_draft"),
+                   patch.object(P, "clear_composer_popup"),
+                   patch.object(P, "find_reel_like_point", return_value=(1006, 1496)),
+                   patch.object(P, "_react_reel", return_value="react-failed:no-tray")]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        with patch.object(P, "_scroll_like_into_clear") as scroll, \
+                contextlib.redirect_stdout(io.StringIO()):
+            P.react(phone, "love")
+        scroll.assert_not_called()
+
+
 class LongPressTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
